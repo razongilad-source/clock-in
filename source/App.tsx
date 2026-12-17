@@ -11,8 +11,10 @@ import {
 import { FrankRuhlLibre_500Medium } from '@expo-google-fonts/frank-ruhl-libre';
 import { C, F } from './src/theme';
 import {
-  Data, DayMap, Job, JOB_COLORS, Settings, Shift, loadAll, newJob, saveBreaks, saveJobs, saveSettings, saveShifts, saveTips,
+  Data, DayMap, Job, JOB_COLORS, Milestone, Settings, Shift, loadAll, newJob, saveBreaks, saveJobs, saveMilestones, saveSettings,
+  saveShifts, saveTips,
 } from './src/store';
+import { Celebrate, Celebration } from './src/Celebrate';
 import {
   WEEKDAYS, dayKey, dayKeyOf, dayLabel, fmtClock, fmtDuration, hhmm, money, pad, shiftDay, shiftMs,
 } from './src/time';
@@ -54,7 +56,42 @@ function Root() {
   const [data, setData] = useState<Data | null>(null);
   const [now, setNow] = useState(Date.now());
   const [tabW, setTabW] = useState(0);
+  const [party, setParty] = useState<Celebration | null>(null);
+  const [goalFocus, setGoalFocus] = useState(0);
   const slide = React.useRef(new Animated.Value(0)).current;
+  const tick = Math.floor(now / 5000);
+
+  // Celebrate each thousand passed this month, and the monthly goal.
+  // The first look at a month, changes made in Settings, and goal edits are recorded without a pop-up.
+  React.useEffect(() => {
+    if (!data) return;
+    const d = new Date(now);
+    const key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+    const pay = monthSummary(data, d.getFullYear(), d.getMonth(), now).pay;
+    const k = Math.floor(pay / 1000);
+    const goal = data.settings.goal;
+    const rec = data.milestones[key];
+    const next: Milestone = rec ? { ...rec } : { k, goal, goalDone: goal > 0 && pay >= goal };
+    let show: Celebration | null = null;
+    if (rec) {
+      const silent = tab === 'settings';
+      if (goal !== rec.goal) { next.goal = goal; next.goalDone = goal > 0 && pay >= goal; }
+      else if (goal > 0 && !rec.goalDone && pay >= goal) {
+        next.goalDone = true;
+        if (!silent) show = {
+          kind: 'goal', pay, goal, month: MONTHS[d.getMonth()],
+          daysLeft: new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate(),
+        };
+      }
+      if (k > rec.k) { next.k = k; if (!silent && !show) show = { kind: 'thousand', k }; }
+    }
+    if (!rec || next.k !== rec.k || next.goal !== rec.goal || next.goalDone !== rec.goalDone) {
+      const milestones = { ...data.milestones, [key]: next };
+      setData({ ...data, milestones }); saveMilestones(milestones);
+    }
+    if (show) setParty(p => p ?? show);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, tick, tab]);
 
   React.useEffect(() => {
     loadAll().then(d => { setData(d); scheduleMorning(d.settings).catch(() => {}); });
@@ -84,7 +121,7 @@ function Root() {
       <StatusBar style="dark" />
       <View style={{ flex: 1, paddingTop: insets.top + 6 }}>
         {tab === 'clock' && <ClockScreen s={store} now={now} goSettings={() => setTab('settings')} />}
-        {tab === 'month' && <MonthScreen s={store} now={now} />}
+        {tab === 'month' && <MonthScreen key={goalFocus} s={store} now={now} editGoal={goalFocus > 0} />}
         {tab === 'settings' && <SettingsScreen s={store} now={now} />}
       </View>
       <View style={[styles.tabBar, { paddingBottom: insets.bottom + 10 }]}>
@@ -102,6 +139,10 @@ function Root() {
           ))}
         </View>
       </View>
+      {party && (
+        <Celebrate c={party} onClose={() => setParty(null)}
+          onRaiseGoal={() => { setParty(null); setGoalFocus(g => g + 1); setTab('month'); }} />
+      )}
     </View>
   );
 }
@@ -378,13 +419,13 @@ function TipsPrompt({ s, day, job, done }: { s: Store; day: string; job: Job; do
 
 /* ---------------- Month ---------------- */
 
-function MonthScreen({ s, now }: { s: Store; now: number }) {
+function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: boolean }) {
   const t = new Date(now);
   const [y, setY] = useState(t.getFullYear());
   const [m, setM] = useState(t.getMonth());
   const [sel, setSel] = useState<string | null>(null);
   const [netOpen, setNetOpen] = useState(false);
-  const [goalEdit, setGoalEdit] = useState<string | null>(null);
+  const [goalEdit, setGoalEdit] = useState<string | null>(editGoal ? String(s.settings.goal || '') : null);
   const sum = monthSummary(s, y, m, now);
   const anyRate = s.jobs.some(j => j.rate > 0);
   const payslip = sum.perJob.filter(p => p.job.payslip).reduce((a, p) => a + p.wage, 0);

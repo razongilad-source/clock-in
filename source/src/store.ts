@@ -22,9 +22,13 @@ export type Settings = {
 };
 // Per-day values, key `${day}|${jobId}`
 export type DayMap = Record<string, number>;
-export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap };
+// What has been celebrated in each month, key YYYY-MM: the last thousand passed,
+// the goal that was checked, and whether that goal was reached.
+export type Milestone = { k: number; goal: number; goalDone: boolean };
+export type Milestones = Record<string, Milestone>;
+export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap; milestones: Milestones };
 
-export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1' };
+export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1', milestones: 'milestones.v1' };
 
 export const JOB_COLORS = ['#19D3A2', '#FF5C5C', '#4DA3FF', '#FF7AC6', '#FFC933'];
 
@@ -55,6 +59,7 @@ export async function loadAll(): Promise<Data> {
   let shifts = await read<Shift[]>(KEYS.shifts, []);
   const breaks = await read<DayMap>(KEYS.breaks, {});
   const tips = await read<DayMap>(KEYS.tips, {});
+  const milestones = await read<Milestones>(KEYS.milestones, {});
 
   // v1 kept one hourly rate in settings: it becomes the first job.
   if (!jobs.length) {
@@ -71,7 +76,7 @@ export async function loadAll(): Promise<Data> {
   const { rate: _drop, ...rest } = rawSettings;
   const settings: Settings = { ...defaultSettings, ...(rest as Partial<Settings>) };
   if (!jobs.find(j => j.id === settings.activeJobId)) settings.activeJobId = jobs[0].id;
-  return { shifts, jobs, settings, breaks, tips };
+  return { shifts, jobs, settings, breaks, tips, milestones };
 }
 
 export const saveShifts = (s: Shift[]) => AsyncStorage.setItem(KEYS.shifts, JSON.stringify(s));
@@ -79,3 +84,4 @@ export const saveJobs = (j: Job[]) => AsyncStorage.setItem(KEYS.jobs, JSON.strin
 export const saveSettings = (s: Settings) => AsyncStorage.setItem(KEYS.settings, JSON.stringify(s));
 export const saveBreaks = (b: DayMap) => AsyncStorage.setItem(KEYS.breaks, JSON.stringify(b));
 export const saveTips = (t: DayMap) => AsyncStorage.setItem(KEYS.tips, JSON.stringify(t));
+export const saveMilestones = (m: Milestones) => AsyncStorage.setItem(KEYS.milestones, JSON.stringify(m));
