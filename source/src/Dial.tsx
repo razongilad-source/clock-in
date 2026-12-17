@@ -104,13 +104,18 @@ export function Dial({ size, active, armed, hours, onPress, label, time }: {
 
 export function Toast({ text, onDone }: { text: string; onDone: () => void }) {
   const y = useRef(new Animated.Value(0)).current;
+  // The screens redraw every second with a new onDone. Keeping it in a ref lets one animation play to its end.
+  const done = useRef(onDone);
+  done.current = onDone;
   useEffect(() => {
-    Animated.sequence([
+    const anim = Animated.sequence([
       Animated.spring(y, { toValue: 1, useNativeDriver: NATIVE, bounciness: 10 }),
       Animated.delay(2600),
       Animated.timing(y, { toValue: 0, duration: 220, useNativeDriver: NATIVE }),
-    ]).start(onDone);
-  }, [y, onDone]);
+    ]);
+    anim.start(({ finished }) => { if (finished) done.current(); });
+    return () => anim.stop();
+  }, [y, text]);
   return (
     <Animated.View accessibilityLiveRegion="polite" style={[styles.toast, styles.lift, {
       opacity: y, transform: [{ translateY: y.interpolate({ inputRange: [0, 1], outputRange: [-30, 0] }) }],

@@ -24,6 +24,8 @@ export type OffMap = Record<string, OffKind>;
 // Numbers copied from a payslip, key `${YYYY-MM}|${jobId}`
 export type Payslip = { gross: number; net: number };
 export type Payslips = Record<string, Payslip>;
+// Something of his own sold to someone he knows. cost is null when he didn't write it.
+export type Deal = { id: string; item: string; buyer: string; date: string; cost: number | null; price: number; paid: boolean };
 export type Settings = {
   name: string; activeJobId: string; remind: boolean; hour: number; minute: number;
   goal: number;             // monthly goal in shekels, 0 for none
@@ -45,9 +47,9 @@ export type DayMap = Record<string, number>;
 // the goal that was checked, and whether that goal was reached.
 export type Milestone = { k: number; goal: number; goalDone: boolean };
 export type Milestones = Record<string, Milestone>;
-export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap; milestones: Milestones; off: OffMap; payslips: Payslips };
+export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap; milestones: Milestones; off: OffMap; payslips: Payslips; deals: Deal[] };
 
-export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1', milestones: 'milestones.v1', off: 'off.v1', payslips: 'payslips.v1' };
+export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1', milestones: 'milestones.v1', off: 'off.v1', payslips: 'payslips.v1', deals: 'deals.v1' };
 
 export const JOB_COLORS = ['#19D3A2', '#FF5C5C', '#4DA3FF', '#FF7AC6', '#FFC933'];
 
@@ -83,6 +85,7 @@ export async function loadAll(): Promise<Data> {
   const milestones = await read<Milestones>(KEYS.milestones, {});
   const off = await read<OffMap>(KEYS.off, {});
   const payslips = await read<Payslips>(KEYS.payslips, {});
+  const deals = await read<Deal[]>(KEYS.deals, []);
 
   // v1 kept one hourly rate in settings: it becomes the first job.
   if (!jobs.length) {
@@ -99,7 +102,7 @@ export async function loadAll(): Promise<Data> {
   const { rate: _drop, ...rest } = rawSettings;
   const settings: Settings = { ...defaultSettings, ...(rest as Partial<Settings>) };
   if (!jobs.find(j => j.id === settings.activeJobId)) settings.activeJobId = jobs[0].id;
-  return { shifts, jobs, settings, breaks, tips, milestones, off, payslips };
+  return { shifts, jobs, settings, breaks, tips, milestones, off, payslips, deals };
 }
 
 export const saveShifts = (s: Shift[]) => AsyncStorage.setItem(KEYS.shifts, JSON.stringify(s));
@@ -109,4 +112,5 @@ export const saveBreaks = (b: DayMap) => AsyncStorage.setItem(KEYS.breaks, JSON.
 export const saveTips = (t: DayMap) => AsyncStorage.setItem(KEYS.tips, JSON.stringify(t));
 export const saveOff = (o: OffMap) => AsyncStorage.setItem(KEYS.off, JSON.stringify(o));
 export const savePayslips = (p: Payslips) => AsyncStorage.setItem(KEYS.payslips, JSON.stringify(p));
+export const saveDeals = (d: Deal[]) => AsyncStorage.setItem(KEYS.deals, JSON.stringify(d));
 export const saveMilestones = (m: Milestones) => AsyncStorage.setItem(KEYS.milestones, JSON.stringify(m));

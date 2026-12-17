@@ -68,6 +68,8 @@ export function readBackup(text: string): { ok: true; file: BackupFile; shifts: 
 
 export async function restoreBackup(file: BackupFile) {
   for (const k of Object.values(KEYS)) {
+    // A backup from before deals existed says nothing about them, so the ones on the phone stay.
+    if (k === KEYS.deals && !(k in file.data)) continue;
     const v = file.data[k];
     if (typeof v === 'string') await AsyncStorage.setItem(k, v); else await AsyncStorage.removeItem(k);
   }

@@ -11,7 +11,7 @@ import {
 import { FrankRuhlLibre_500Medium } from '@expo-google-fonts/frank-ruhl-libre';
 import { C, F, applyScheme, isDark } from './src/theme';
 import {
-  Data, DayMap, Job, JOB_COLORS, Milestone, OffKind, OffMap, Payslips, Settings, Shift, loadAll, newJob, saveBreaks, saveJobs,
+  Data, DayMap, Deal, Job, JOB_COLORS, Milestone, OffKind, OffMap, Payslips, Settings, Shift, loadAll, newJob, saveBreaks, saveDeals, saveJobs,
   saveMilestones, saveOff, savePayslips, saveSettings, saveShifts, saveTips,
 } from './src/store';
 import { Celebrate, Celebration, restyleCelebrate } from './src/Celebrate';
@@ -25,6 +25,7 @@ import {
 import { JobDay, MonthJob, PARTS, dayDetail, holidayCheck, monthSummary } from './src/pay';
 import { BoardItem, boardItems } from './src/board';
 import { netEstimate } from './src/tax';
+import { amount, cash, nDeals, profitOf, profitText, sumDeals } from './src/deals';
 import { holName, holidaysInMonth, nextRest, place, restTitle } from './src/shabbat';
 import {
   Lang, dayLetter, dayName, dayShort, isHe, monthName as mName, monthShort, nDays, setLang, tx,
@@ -56,6 +57,7 @@ type Store = Data & {
   commitTips: (t: DayMap) => void;
   commitOff: (o: OffMap) => void;
   commitPayslips: (p: Payslips) => void;
+  commitDeals: (d: Deal[]) => void;
   reload: () => Promise<void>;
 };
 
@@ -145,6 +147,7 @@ function Root() {
     commitTips: t => { setData(d => d && { ...d, tips: t }); saveTips(t); },
     commitOff: o => { setData(d => d && { ...d, off: o }); saveOff(o); },
     commitPayslips: p => { setData(d => d && { ...d, payslips: p }); savePayslips(p); },
+    commitDeals: l => { setData(d => d && { ...d, deals: l }); saveDeals(l); },
     reload: async () => { setData(await loadAll()); },
   }, [data]);
 
@@ -654,6 +657,8 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
         )}
       </View>
 
+      <DealsCard s={s} y={y} m={m} now={now} showMonth={(yy, mm) => { setY(yy); setM(mm); }} />
+
       <Board items={board} onGo={go} open={s.settings.boardOpen} setOpen={v => s.commitSettings({ ...s.settings, boardOpen: v })} />
 
       <View style={styles.grid}>
@@ -1139,6 +1144,240 @@ function TipsField({ initial, onChange, name }: { initial: number; onChange: (v:
   );
 }
 
+/* ---------------- Deals ---------------- */
+
+const dealMonth = (d: Deal): [number, number] => [Number(d.date.slice(0, 4)), Number(d.date.slice(5, 7)) - 1];
+
+// The month's deals, under the pay card. Closed it keeps the total in view; + opens the full list.
+function DealsCard({ s, y, m, now, showMonth }: { s: Store; y: number; m: number; now: number; showMonth: (y: number, m: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const [edit, setEdit] = useState<Deal | 'new' | null>(null);
+  const hide = s.settings.privacy;
+  // Newest first; deals of the same day keep the last one added on top.
+  const list = [...s.deals].reverse().filter(d => d.date.startsWith(`${y}-${pad(m + 1)}`)).sort((a, b) => b.date.localeCompare(a.date));
+  const sum = sumDeals(list);
+  const all = sumDeals(s.deals);
+  const known = sum.count - sum.noCost;
+  const side = { textAlign: isHe() ? 'right' : 'left' } as const; // a Hebrew name in the English app stays in its column
+  const setPaid = (d: Deal) => { cheer(); s.commitDeals(s.deals.map(x => (x.id === d.id ? { ...x, paid: true } : x))); };
+  return (
+    <View style={[styles.board, styles.lift]}>
+      <Pressable onPress={() => { tap(); setOpen(!open); }} style={styles.boardHead} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+        <Text style={[styles.boardTitle, { flex: 1, marginBottom: 0 }]}>{tx('Deals', 'עסקאות')}</Text>
+        <Text style={styles.boardCount}>{open ? tx('Close', 'סגור') : tx('See the deals you made', 'גלה את העסקאות שבוצעו')}</Text>
+        <View style={[styles.boardToggle, open && { backgroundColor: C.deep }]}>
+          <Text style={[styles.boardToggleTxt, open && { color: C.sun }]}>{open ? '−' : '+'}</Text>
+        </View>
+      </Pressable>
+
+      {hide ? <Text style={styles.boardBody}>{tx('Hidden while Hide is on.', 'מוסתר כשההסתרה פעילה.')}</Text>
+        : sum.count === 0 ? <Text style={styles.boardBody}>{tx(`No deals in ${mName(m)}.`, `אין עסקאות ב${mName(m)}.`)}</Text>
+          : !open && (
+            <Text style={styles.dealsBrief}>
+              {nDeals(sum.count)}{known > 0 && <>, <Text style={{ color: sum.profit < 0 ? C.coral : C.green }}>{profitText(sum.profit)}</Text></>}
+            </Text>
+          )}
+
+      {open && !hide && (
+        <>
+          {sum.count > 0 && (
+            <View style={styles.dealStats}>
+              <DealStat label={tx('Sold for', 'מכרתי ב')} value={cash(sum.sold)} />
+              <DealStat label={tx('Cost me', 'עלה לי')} value={known > 0 ? cash(sum.cost) : '?'} />
+              <DealStat label={sum.profit < 0 ? tx('Loss', 'הפסד') : tx('Profit', 'רווח')} value={known > 0 ? cash(Math.abs(sum.profit)) : '?'}
+                bg={known === 0 ? undefined : sum.profit < 0 ? C.coral : C.mint} />
+            </View>
+          )}
+          {sum.noCost > 0 && (
+            <Text style={styles.note}>{sum.noCost === 1 ? tx('One deal has no cost written, so it isn\'t in the profit.', 'בעסקה אחת לא רשמת כמה עלה לך, ולכן היא לא נספרת ברווח.')
+              : tx(`${sum.noCost} deals have no cost written, so they aren't in the profit.`, `ב-${sum.noCost} עסקאות לא רשמת כמה עלה לך, ולכן הן לא נספרות ברווח.`)}</Text>
+          )}
+          {sum.owed > 0 && <Text style={styles.dealOwed}>{tx(`You're still owed ${cash(sum.owed)}`, `עוד מגיע לך ${cash(sum.owed)}`)}</Text>}
+
+          {list.map(d => {
+            const p = profitOf(d);
+            const [, mm, dd] = d.date.split('-').map(Number);
+            const wd = dayShort(new Date(y, mm - 1, dd).getDay());
+            return (
+              <View key={d.id} style={styles.dealTag}>
+                <Pressable onPress={() => { tap(); setEdit(d); }} style={styles.dealRow} accessibilityRole="button" accessibilityLabel={tx(`Edit ${d.item}`, `ערוך את ${d.item}`)}>
+                  <View style={styles.dealHole} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[styles.dealItem, side]}>{d.item}</Text>
+                    <Text style={[styles.dealSub, side]}>{d.buyer ? `${d.buyer}, ` : ''}{wd} {dd}.{mm}</Text>
+                    <Text style={[styles.dealSub, side]}>{d.cost === null ? tx(`Sold for ${cash(d.price)}`, `נמכר ב-${cash(d.price)}`) : tx(`Cost ${cash(d.cost)}, sold for ${cash(d.price)}`, `עלה ${cash(d.cost)}, נמכר ב-${cash(d.price)}`)}</Text>
+                  </View>
+                  <View style={styles.dealEnd}>
+                    {p !== null && (
+                      <View style={[styles.dealProfit, { backgroundColor: p < 0 ? C.coral : p > 0 ? C.mint : C.white }]}>
+                        <Text style={[styles.dealProfitLbl, p < 0 ? { color: C.pure } : p > 0 && { color: C.onBright }]}>{p < 0 ? tx('Loss', 'הפסד') : tx('Profit', 'רווח')}</Text>
+                        <Text style={[styles.dealProfitTxt, p < 0 ? { color: C.pure } : p > 0 && { color: C.onBright }]}>{cash(Math.abs(p))}</Text>
+                      </View>
+                    )}
+                    <Text style={styles.link}>{tx('Edit', 'עריכה')}</Text>
+                  </View>
+                </Pressable>
+                {!d.paid && (
+                  <View style={styles.dealUnpaid}>
+                    <Text style={styles.dealUnpaidTxt}>{tx('Not paid yet', 'עוד לא שולם')}</Text>
+                    <Pressable onPress={() => setPaid(d)} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx(`Mark ${d.item} as paid`, `סמן שהתשלום על ${d.item} התקבל`)}>
+                      <Text style={[styles.link, { color: C.onBright, fontSize: 14 }]}>{tx('I got the money', 'קיבלתי את הכסף')}</Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+            );
+          })}
+
+          <Pressable onPress={() => { tap(); setEdit('new'); }} style={styles.dealAdd} accessibilityRole="button">
+            <Text style={styles.dealAddTxt}>{tx('+ Add a deal', '+ הוסף עסקה')}</Text>
+          </Pressable>
+          {all.count > sum.count && (
+            <Text style={[styles.note, { textAlign: 'center', marginTop: 10 }]}>
+              {tx('All months together: ', 'כל החודשים יחד: ')}{nDeals(all.count)}{all.count > all.noCost ? `, ${profitText(all.profit)}` : ''}{all.owed > sum.owed ? tx(`, ${cash(all.owed)} still owed to you`, `, עוד מגיע לך ${cash(all.owed)}`) : ''}
+            </Text>
+          )}
+        </>
+      )}
+      {edit && <DealSheet s={s} deal={edit === 'new' ? null : edit} now={now} close={() => setEdit(null)} onSaved={d => showMonth(...dealMonth(d))} />}
+    </View>
+  );
+}
+
+function DealStat({ label, value, bg }: { label: string; value: string; bg?: string }) {
+  const color = bg === C.coral ? C.pure : bg ? C.onBright : C.ink;
+  return (
+    <View style={[styles.dealStat, !!bg && { backgroundColor: bg }]}>
+      <Text style={[styles.dealStatLbl, { color }]}>{label}</Text>
+      <Text style={[styles.dealStatNum, { color }, value.length > 6 && { fontSize: value.length > 8 ? 14 : 16 }]}>{value}</Text>
+    </View>
+  );
+}
+
+// Adds a deal, or edits one. The profit is worked out while he types.
+function DealSheet({ s, deal, now, close, onSaved }: { s: Store; deal: Deal | null; now: number; close: () => void; onSaved?: (d: Deal) => void }) {
+  const today = dayKey(new Date(now));
+  const [item, setItem] = useState(deal?.item ?? '');
+  const [buyer, setBuyer] = useState(deal?.buyer ?? '');
+  const [date, setDate] = useState(deal?.date ?? today);
+  const [cost, setCost] = useState(deal && deal.cost !== null ? String(deal.cost) : '');
+  const [price, setPrice] = useState(deal ? String(deal.price) : '');
+  const [paid, setPaid] = useState(deal?.paid ?? true);
+  const [err, setErr] = useState('');
+  const [confirmDel, setConfirmDel] = useState(false);
+  const c = amount(cost), p = amount(price);
+  const profit = p ? profitOf({ cost: c, price: p }) : null;
+  // Something was typed: a stray tap outside the sheet shouldn't throw it away.
+  const typed = item !== (deal?.item ?? '') || buyer !== (deal?.buyer ?? '') || cost !== (deal && deal.cost !== null ? String(deal.cost) : '') || price !== (deal ? String(deal.price) : '');
+  const side = { textAlign: isHe() ? 'right' : 'left' } as const; // keeps the placeholder on the side he types from
+
+  const save = () => {
+    if (!item.trim()) { setErr(tx('Write what you sold.', 'כתוב מה מכרת.')); return; }
+    if (!p) { setErr(tx('Write how much you sold it for.', 'כתוב בכמה מכרת.')); return; }
+    const next: Deal = { id: deal?.id ?? uid(), item: item.trim(), buyer: buyer.trim(), date, cost: c, price: p, paid };
+    s.commitDeals(deal ? s.deals.map(x => (x.id === deal.id ? next : x)) : [...s.deals, next]);
+    cheer(); onSaved?.(next); close();
+  };
+
+  return (
+    <Modal transparent animationType="slide" onRequestClose={close}>
+      <Pressable style={styles.scrim} onPress={() => { if (!typed) close(); }} accessibilityLabel={tx('Close', 'סגור')} />
+      <View style={styles.sheet}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 22, paddingBottom: 34 }}>
+          <View style={styles.sheetHead}>
+            <Text style={[styles.sheetTitle, { flex: 1 }]}>{deal ? tx('Edit the deal', 'עריכת עסקה') : tx('New deal', 'עסקה חדשה')}</Text>
+            <Pressable onPress={close} style={[styles.doneTop, styles.lift, { backgroundColor: C.white }]} hitSlop={8} accessibilityRole="button">
+              <Text style={[styles.doneTopTxt, { color: C.ink }]}>{tx('Cancel', 'ביטול')}</Text>
+            </Pressable>
+          </View>
+
+          <Text style={styles.dealLbl}>{tx('What did you sell?', 'מה מכרת?')}</Text>
+          <TextInput value={item} onChangeText={v => { setItem(v); setErr(''); }} placeholder={tx('Item name', 'שם הפריט')} placeholderTextColor={C.soft}
+            style={[styles.dealField, side]} maxLength={60} accessibilityLabel={tx('Item name', 'שם הפריט')} />
+
+          <Text style={styles.dealLbl}>{tx('Who bought it?', 'מי קנה?')}</Text>
+          <TextInput value={buyer} onChangeText={setBuyer} placeholder={tx('Buyer\'s name', 'שם הקונה')} placeholderTextColor={C.soft}
+            style={[styles.dealField, side]} maxLength={40} accessibilityLabel={tx('Buyer\'s name', 'שם הקונה')} />
+
+          <Text style={styles.dealLbl}>{tx('When?', 'מתי?')}</Text>
+          <DateField value={date} today={today} onChange={setDate} />
+
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <MoneyField label={tx('It cost me', 'כמה עלה לי?')} value={cost} onChange={setCost} />
+            <MoneyField label={tx('I sold it for', 'בכמה מכרתי?')} value={price} onChange={v => { setPrice(v); setErr(''); }} />
+          </View>
+
+          <View style={[styles.dealResult, profit !== null && { borderStyle: 'solid', borderColor: C.line, backgroundColor: profit < 0 ? C.coral : profit > 0 ? C.mint : C.white }]} accessibilityLiveRegion="polite">
+            {profit !== null
+              ? <Text style={[styles.dealResultBig, { color: profit < 0 ? C.pure : profit > 0 ? C.onBright : C.ink }, profit === 0 && { fontSize: 18 }]}>{profitText(profit)}</Text>
+              : <Text style={styles.dealResultHint}>{p ? tx('Write what it cost you to see the profit. If it was free, write 0.', 'כתוב כמה עלה לך כדי לראות את הרווח. אם קיבלת אותו בחינם, כתוב 0.') : tx('The profit shows up here.', 'הרווח יופיע כאן.')}</Text>}
+          </View>
+
+          <Toggle label={tx('I got the money', 'קיבלתי את הכסף')} hint={tx('Turn off if they still owe you. The deal is marked until you get paid.', 'כבה אם עוד חייבים לך. העסקה תסומן עד שתקבל את הכסף.')}
+            value={paid} onValue={setPaid} />
+
+          {!!err && <Text style={styles.err} accessibilityRole="alert">{err}</Text>}
+          <Pressable onPress={save} style={[styles.btn, styles.lift]} accessibilityRole="button"><Text style={styles.btnTxt}>{deal ? tx('Save changes', 'שמור שינויים') : tx('Save deal', 'שמור עסקה')}</Text></Pressable>
+          {deal && (confirmDel ? (
+            <View style={{ marginTop: 10 }}>
+              <ConfirmDelete what={tx(`Delete ${deal.item}?`, `למחוק את ${deal.item}?`)}
+                onYes={() => { s.commitDeals(s.deals.filter(x => x.id !== deal.id)); close(); }} onNo={() => setConfirmDel(false)} />
+            </View>
+          ) : (
+            <Pressable onPress={() => { tap(); setConfirmDel(true); }} hitSlop={8} style={{ padding: 14 }} accessibilityRole="button">
+              <Text style={[styles.del, { textAlign: 'center' }]}>{tx('Delete deal', 'מחק עסקה')}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}
+
+function MoneyField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const [focus, setFocus] = useState(false);
+  return (
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <Text style={styles.dealLbl}>{label}</Text>
+      <View style={[styles.dealMoney, focus && { borderColor: C.mint }]}>
+        <Text style={styles.shekel}>₪</Text>
+        <TextInput value={value} onChangeText={v => onChange(v.replace(/[^\d.,]/g, ''))} keyboardType="decimal-pad" placeholder="0" placeholderTextColor={C.soft}
+          onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} maxLength={10} accessibilityLabel={label}
+          style={[styles.dealMoneyInput, { textAlign: isHe() ? 'right' : 'left' }, { outlineStyle: 'none' } as object]} />
+      </View>
+    </View>
+  );
+}
+
+// Shows the date in words. On the web an invisible date input sits on top, so a tap opens the iPhone's own calendar.
+function DateField({ value, today, onChange }: { value: string; today: string; onChange: (v: string) => void }) {
+  const [text, setText] = useState(value.split('-').reverse().join('/'));
+  if (NATIVE) {
+    return (
+      <TextInput value={text} keyboardType="numbers-and-punctuation" style={styles.dealField} accessibilityLabel={tx('Date of the deal', 'תאריך העסקה')}
+        onChangeText={t => {
+          setText(t);
+          const r = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/.exec(t.trim());
+          if (r && dayKey(new Date(+r[3], +r[2] - 1, +r[1])) === `${r[3]}-${pad(+r[2])}-${pad(+r[1])}`) onChange(`${r[3]}-${pad(+r[2])}-${pad(+r[1])}`);
+        }} />
+    );
+  }
+  const [yy, mm, dd] = value.split('-').map(Number);
+  const d = new Date(yy, mm - 1, dd);
+  const day = value === today ? tx('Today', 'היום') : dayName(d.getDay());
+  return (
+    <View style={[styles.dealField, styles.dealDate]}>
+      <Text style={styles.dealDateTxt}>{tx(`${day}, ${dd} ${mName(mm - 1)} ${yy}`, `${day}, ${dd} ב${mName(mm - 1)} ${yy}`)}</Text>
+      <Text style={styles.link}>{tx('Change', 'שנה')}</Text>
+      <input type="date" value={value} aria-label={tx('Date of the deal', 'תאריך העסקה')}
+        onChange={e => { if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) onChange(e.target.value); }}
+        // With a mouse only the small calendar icon opens the picker; a tap on a phone opens it anyway.
+        onClick={e => { if (window.matchMedia('(pointer: fine)').matches) { try { e.currentTarget.showPicker(); } catch { /* typing still works */ } } }}
+        style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0, margin: 0, padding: 0, border: 0, fontSize: 16, cursor: 'pointer' }} />
+    </View>
+  );
+}
+
 /* ---------------- Settings ---------------- */
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -1182,6 +1421,8 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
   const [time, setTime] = useState(`${pad(s.settings.hour)}:${pad(s.settings.minute)}`);
   const [restore, setRestore] = useState<{ text: string; shifts: number } | null>(null);
   const [msg, setMsg] = useState('');
+  const [selling, setSelling] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   const set = (patch: Partial<Settings>) => s.commitSettings({ ...s.settings, ...patch });
   const update = (j: Job) => s.commitJobs(s.jobs.map(x => (x.id === j.id ? j : x)));
   const remove = (j: Job) => {
@@ -1227,6 +1468,7 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
   const lastBackup = s.settings.lastBackup;
 
   return (
+    <View style={{ flex: 1 }}>
     <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
       <Text style={styles.monthTitle} accessibilityRole="header">{tx('Your jobs', 'העבודות שלך')}</Text>
       {s.jobs.map(j => (
@@ -1234,6 +1476,10 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
           shiftCount={s.shifts.filter(x => x.jobId === j.id).length} onChange={update} onDelete={remove} />
       ))}
       <Pressable onPress={addJob} style={styles.addJob}><Text style={styles.addJobTxt}>{tx('+ Add a job', '+ הוסף עבודה')}</Text></Pressable>
+      <Pressable onPress={() => { tap(); setSelling(true); }} style={styles.addJob} accessibilityRole="button">
+        <Text style={styles.addJobTxt}>{tx('+ Add a deal', '+ הוסף עסקה')}</Text>
+        <Text style={styles.addDealHint}>{tx('Something of yours you sold to a friend', 'משהו שלך שמכרת לחבר')}</Text>
+      </Pressable>
 
       <Section title={tx('Monthly goal', 'יעד חודשי')}>
         <NumField key={`goal${s.settings.goal}`} label={tx('Goal for the month', 'היעד לחודש')} value={s.settings.goal} suffix="₪" width={110}
@@ -1323,6 +1569,12 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
         </>
       )}
     </ScrollView>
+    {selling && (
+      <DealSheet s={s} deal={null} now={now} close={() => setSelling(false)}
+        onSaved={d => setToast(tx(`Saved. It's in the Month tab, under ${mName(dealMonth(d)[1])}.`, `נשמר. העסקה מחכה במסך חודש, תחת ${mName(dealMonth(d)[1])}.`))} />
+    )}
+    {toast && <Toast text={toast} onDone={() => setToast(null)} />}
+    </View>
   );
 }
 
@@ -1795,6 +2047,42 @@ function makeStyles() {
     borderWidth: 3, borderColor: C.ink, borderStyle: 'dashed',
   },
   addJobTxt: { fontFamily: F.black, fontSize: 17, color: C.ink },
+  addDealHint: { fontFamily: F.medium, fontSize: 13, color: C.soft, marginTop: 2 },
+  dealsBrief: { fontFamily: F.black, fontSize: 17, color: C.ink, marginTop: 4 },
+  dealStats: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  dealStat: { flex: 1, minWidth: 0, borderRadius: 14, borderWidth: 2, borderColor: C.line, backgroundColor: C.lilac, paddingVertical: 8, alignItems: 'center' },
+  dealStatLbl: { fontFamily: F.bold, fontSize: 12.5 },
+  dealStatNum: { fontFamily: F.black, fontSize: 20, fontVariant: ['tabular-nums'] },
+  dealOwed: {
+    fontFamily: F.black, fontSize: 14, color: C.onBright, backgroundColor: C.sun, borderRadius: 999, borderWidth: 2, borderColor: C.line,
+    paddingVertical: 4, paddingHorizontal: 12, alignSelf: 'flex-start', marginTop: 10, overflow: 'hidden',
+  },
+  // Each deal looks like a price tag, with the hole for the string.
+  dealTag: { marginTop: 10, borderRadius: 18, borderWidth: 2.5, borderColor: C.line, backgroundColor: C.field2, overflow: 'hidden' },
+  dealRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 12 },
+  dealHole: { width: 16, height: 16, borderRadius: 8, borderWidth: 2.5, borderColor: C.ink, backgroundColor: C.white },
+  dealItem: { fontFamily: F.black, fontSize: 16, color: C.ink },
+  dealSub: { fontFamily: F.medium, fontSize: 13, color: C.soft, marginTop: 2 },
+  dealEnd: { alignItems: 'center', gap: 5 },
+  dealProfit: { borderRadius: 12, borderWidth: 2, borderColor: C.line, paddingVertical: 3, paddingHorizontal: 10, alignItems: 'center', minWidth: 62 },
+  dealProfitLbl: { fontFamily: F.bold, fontSize: 11, color: C.ink },
+  dealProfitTxt: { fontFamily: F.black, fontSize: 16, color: C.ink, fontVariant: ['tabular-nums'] },
+  dealUnpaid: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, backgroundColor: C.sun,
+    borderTopWidth: 2, borderColor: C.line, paddingVertical: 7, paddingHorizontal: 12,
+  },
+  dealUnpaidTxt: { fontFamily: F.black, fontSize: 14, color: C.onBright },
+  dealAdd: { marginTop: 12, borderRadius: 18, paddingVertical: 12, alignItems: 'center', borderWidth: 2.5, borderColor: C.ink, borderStyle: 'dashed' },
+  dealAddTxt: { fontFamily: F.black, fontSize: 15, color: C.ink },
+  dealLbl: { fontFamily: F.black, fontSize: 15, color: C.ink, marginTop: 14, marginBottom: 6 },
+  dealField: { backgroundColor: C.white, borderRadius: 16, paddingVertical: 11, paddingHorizontal: 14, fontFamily: F.bold, fontSize: 18, color: C.ink, borderWidth: 3, borderColor: C.line },
+  dealDate: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dealDateTxt: { flex: 1, fontFamily: F.bold, fontSize: 18, color: C.ink },
+  dealMoney: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: C.white, borderRadius: 16, paddingHorizontal: 12, borderWidth: 3, borderColor: C.line },
+  dealMoneyInput: { flex: 1, minWidth: 0, paddingVertical: 10, fontFamily: F.black, fontSize: 22, color: C.ink },
+  dealResult: { marginTop: 14, marginBottom: 6, minHeight: 62, borderRadius: 18, borderWidth: 3, borderColor: C.soft, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', paddingVertical: 10, paddingHorizontal: 14 },
+  dealResultBig: { fontFamily: F.black, fontSize: 26, textAlign: 'center' },
+  dealResultHint: { fontFamily: F.medium, fontSize: 14, color: C.soft, textAlign: 'center', lineHeight: 20 },
   field: { backgroundColor: C.white, borderRadius: 18, padding: 14, fontFamily: F.black, fontSize: 22, color: C.ink, borderWidth: 3, borderColor: C.line },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 24 },
   switchTxt: { fontFamily: F.bold, fontSize: 16, color: C.ink, flex: 1 },
