@@ -14,10 +14,12 @@ import {
   Data, DayBreaks, Job, JOB_COLORS, Settings, Shift, loadAll, saveBreaks, saveJobs, saveSettings, saveShifts,
 } from './src/store';
 import {
-  breakKey, dayDetail, dayKey, fmtClock, fmtDuration, hhmm, money, monthSummary, pad, parseOn, shiftDay, shiftMs,
+  breakKey, dayDetail, dayKey, fmtClock, fmtDuration, hhmm, money, monthSummary, pad, shiftDay, shiftMs,
 } from './src/time';
 import { scheduleMorning } from './src/notify';
 import { quoteOfDay } from './src/quotes';
+import { TimeWheel } from './src/Wheel';
+import { FrankRuhlLibre_500Medium } from '@expo-google-fonts/frank-ruhl-libre';
 
 type Tab = 'clock' | 'month' | 'jobs';
 const TABS: [Tab, string][] = [['clock', 'Clock'], ['month', 'Month'], ['jobs', 'Jobs']];
@@ -367,23 +369,32 @@ function MonthScreen({ s, now }: { s: Store; now: number }) {
   );
 }
 
+// Start the wheels at this job's most recent shift times, so a regular shift is one tap.
+function lastTimes(shifts: Shift[], jobId: string) {
+  const last = [...shifts].reverse().find(x => x.jobId === jobId && x.end);
+  if (!last) return { ih: 8, im: 0, oh: 16, om: 30 };
+  const a = new Date(last.start), b = new Date(last.end as string);
+  return { ih: a.getHours(), im: a.getMinutes(), oh: b.getHours(), om: b.getMinutes() };
+}
+
 function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; close: () => void }) {
   const det = dayDetail(s.shifts, s.jobs, s.breaks, day, now);
-  const [a, setA] = useState('');
-  const [b, setB] = useState('');
   const [jobId, setJobId] = useState(s.settings.activeJobId || s.jobs[0].id);
+  const [times, setTimes] = useState(() => lastTimes(s.shifts, jobId));
   const [err, setErr] = useState('');
+  const pickJob = (id: string) => { tap(); setJobId(id); setTimes(lastTimes(s.shifts, id)); setErr(''); };
+  const span = ((times.oh * 60 + times.om) - (times.ih * 60 + times.im) + 1440) % 1440;
+  const addJob = s.jobs.find(j => j.id === jobId) ?? s.jobs[0];
   const [yy, mm, dd] = day.split('-').map(Number);
   const date = new Date(yy, mm - 1, dd);
   const anyRate = s.jobs.some(j => j.rate > 0);
 
   const add = () => {
-    const start = parseOn(day, a);
-    let end = parseOn(day, b);
-    if (!start || !end) { setErr('Use 24-hour times, like 08:00 and 16:30.'); return; }
-    if (end <= start) end = new Date(end.getTime() + 86400000); // ends after midnight
+    if (span === 0) { setErr('In and out are the same time. Move one of the wheels.'); return; }
+    const start = new Date(yy, mm - 1, dd, times.ih, times.im);
+    const end = new Date(start.getTime() + span * 60000); // an out time before the in time ends the next day
     s.commitShifts([...s.shifts, { id: uid(), start: start.toISOString(), end: end.toISOString(), jobId }]);
-    setA(''); setB(''); setErr(''); cheer();
+    setErr(''); cheer();
   };
   const setBreak = (job: Job, text: string) => {
     const n = parseInt(text.replace(/\D/g, ''), 10);
@@ -444,7 +455,7 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
           {s.jobs.length > 1 && (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
               {s.jobs.map(j => (
-                <Pressable key={j.id} onPress={() => setJobId(j.id)}
+                <Pressable key={j.id} onPress={() => pickJob(j.id)}
                   style={[styles.chip, j.id === jobId && { backgroundColor: j.color }]}
                   accessibilityRole="radio" accessibilityState={{ selected: j.id === jobId }}>
                   <View style={[styles.chipDot, { backgroundColor: j.id === jobId ? C.white : j.color }]} />
@@ -454,13 +465,21 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
             </View>
           )}
           <View style={styles.addRow}>
-            <TextInput value={a} onChangeText={setA} placeholder="In 08:00" placeholderTextColor={C.soft}
-              style={styles.input} keyboardType="numbers-and-punctuation" accessibilityLabel="Clock in time" />
-            <TextInput value={b} onChangeText={setB} placeholder="Out 16:30" placeholderTextColor={C.soft}
-              style={styles.input} keyboardType="numbers-and-punctuation" accessibilityLabel="Clock out time" />
+            <TimeWheel label="In" h={times.ih} m={times.im} tint={C.sun}
+              onChange={(h, m) => { setTimes(t => ({ ...t, ih: h, im: m })); setErr(''); }} />
+            <TimeWheel label="Out" h={times.oh} m={times.om} tint={C.lilac}
+              onChange={(h, m) => { setTimes(t => ({ ...t, oh: h, om: m })); setErr(''); }} />
           </View>
+          {span > 0 && (
+            <View style={styles.spanRow}>
+              <Text style={styles.spanTxt}>{fmtDuration(span * 60000)} shift</Text>
+              {times.oh * 60 + times.om < times.ih * 60 + times.im && <Text style={styles.nextDay}>ends next day</Text>}
+              {addJob.rate > 0 && <Text style={styles.spanPay}>
+                {money((Math.max(0, span - addJob.breakMin) / 60) * addJob.rate)}{addJob.breakMin ? ` after ${addJob.breakMin}m break` : ''}
+              </Text>}
+            </View>
+          )}
           {!!err && <Text style={styles.err}>{err}</Text>}
-          <Text style={styles.hint}>An out time earlier than the in time counts as after midnight.</Text>
           <Pressable onPress={add} style={[styles.btn, styles.lift]}><Text style={styles.btnTxt}>Add shift</Text></Pressable>
           <Pressable onPress={close} style={{ padding: 14 }}><Text style={styles.close}>Done</Text></Pressable>
         </ScrollView>
@@ -568,7 +587,7 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
 }
 
 export default function App() {
-  const [loaded] = useFonts({ Rubik_400Regular, Rubik_500Medium, Rubik_700Bold, Rubik_900Black });
+  const [loaded] = useFonts({ Rubik_400Regular, Rubik_500Medium, Rubik_700Bold, Rubik_900Black, FrankRuhlLibre_500Medium });
   if (!loaded) return <View style={{ flex: 1, backgroundColor: C.sun }} />;
   return <SafeAreaProvider><Root /></SafeAreaProvider>;
 }
@@ -587,7 +606,7 @@ const styles = StyleSheet.create({
     marginTop: 12, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 18,
     backgroundColor: 'rgba(255,255,255,0.55)', borderLeftWidth: 0, borderRightWidth: 6, borderColor: C.ink,
   },
-  quoteText: { fontFamily: F.bold, fontSize: 17, color: C.ink, textAlign: 'right', writingDirection: 'rtl', lineHeight: 24 },
+  quoteText: { fontFamily: 'FrankRuhlLibre_500Medium', fontSize: 20, color: C.ink, textAlign: 'right', writingDirection: 'rtl', lineHeight: 30 },
   quoteSrc: { fontFamily: F.regular, fontSize: 13, color: C.soft, textAlign: 'right', writingDirection: 'rtl', marginTop: 2 },
   chip: {
     flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8, paddingHorizontal: 14,
@@ -656,6 +675,13 @@ const styles = StyleSheet.create({
   link: { fontFamily: F.bold, fontSize: 13, color: C.ink, textDecorationLine: 'underline' },
   netLine: { fontFamily: F.medium, fontSize: 13, color: C.soft, marginTop: 8 },
   addRow: { flexDirection: 'row', gap: 10 },
+  spanRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 12 },
+  spanTxt: { fontFamily: F.black, fontSize: 17, color: C.ink },
+  spanPay: { fontFamily: F.black, fontSize: 17, color: '#0E9C77' },
+  nextDay: {
+    fontFamily: F.bold, fontSize: 13, color: C.ink, backgroundColor: C.sun, borderRadius: 999,
+    paddingVertical: 3, paddingHorizontal: 10, overflow: 'hidden',
+  },
   input: { flex: 1, minWidth: 0, backgroundColor: C.white, borderRadius: 16, padding: 14, fontFamily: F.medium, fontSize: 17, color: C.ink, borderWidth: 2, borderColor: C.ink },
   err: { fontFamily: F.bold, color: C.coral, marginTop: 8 },
   hint: { fontFamily: F.regular, fontSize: 13, color: C.soft, marginTop: 8 },
