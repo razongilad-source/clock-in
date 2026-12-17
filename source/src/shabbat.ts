@@ -58,3 +58,45 @@ export function restWindows(from: number, to: number): RestWindow[] {
 export function nextRest(now = Date.now()): RestWindow | null {
   return restWindows(now, now + 40 * 86400000)[0] ?? null;
 }
+
+// ---------- Holidays ----------
+// Paid holidays for hourly workers (Jewish workers, Israel): Rosh Hashana (2 days), Yom Kippur, Sukkot I,
+// Shmini Atzeret, Pesach I, Pesach VII, Shavuot and Yom HaAtzma'ut. Hebcal marks all but the last as CHAG.
+
+export type Holiday = { date: string; name: string; base: string; paid: boolean };
+
+const SHOW = new Set([
+  'Rosh Hashana', 'Yom Kippur', 'Sukkot', 'Shmini Atzeret', 'Pesach', 'Shavuot', 'Chanukah', 'Purim', 'Tu BiShvat',
+  'Lag BaOmer', "Tish'a B'Av", 'Yom HaShoah', 'Yom HaZikaron', "Yom HaAtzma'ut", 'Yom Yerushalayim',
+]);
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const key = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const holCache = new Map<string, Holiday[]>();
+
+export function holidaysInMonth(y: number, m: number): Holiday[] {
+  const k = `${y}-${m}`;
+  const hit = holCache.get(k);
+  if (hit) return hit;
+  const events = HebrewCalendar.calendar({
+    start: new Date(y, m, 1), end: new Date(y, m + 1, 0), il: true,
+    noMinorFast: true, noRoshChodesh: true, noSpecialShabbat: true, sedrot: false,
+  });
+  const out: Holiday[] = [];
+  for (const ev of events) {
+    const f = ev.getFlags();
+    if (f & flags.EREV) continue;
+    const name = ev.render('en').replace(/[’‘]/g, "'");
+    const base = name.replace(/:.*$/, '').replace(/\s+(?:[IVX]+|\d{4})(?:\s*\(.*\))?$/, '').trim();
+    if (!SHOW.has(base)) continue;
+    const date = key(ev.getDate().greg());
+    if (out.some(h => h.date === date && h.base === base)) continue;
+    out.push({ date, name, base, paid: !!(f & flags.CHAG) || base === "Yom HaAtzma'ut" });
+  }
+  holCache.set(k, out);
+  return out;
+}
+
+export function holidayOn(day: string): Holiday | undefined {
+  const [y, m] = day.split('-').map(Number);
+  return holidaysInMonth(y, m - 1).find(h => h.date === day);
+}

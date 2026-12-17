@@ -22,9 +22,10 @@ import {
 import {
   WEEKDAYS, dayKey, dayKeyOf, dayLabel, fmtClock, fmtDuration, hhmm, money, pad, shiftDay, shiftMs,
 } from './src/time';
-import { JobDay, PARTS, dayDetail, monthSummary } from './src/pay';
+import { JobDay, PARTS, dayDetail, holidayCheck, monthSummary } from './src/pay';
+import { BoardItem, boardItems } from './src/board';
 import { netEstimate } from './src/tax';
-import { PLACE, nextRest } from './src/shabbat';
+import { PLACE, holidaysInMonth, nextRest } from './src/shabbat';
 import { canBackup, pickBackup, readBackup, restoreBackup, saveBackup } from './src/backup';
 import { scheduleMorning } from './src/notify';
 import { quoteOfDay } from './src/quotes';
@@ -253,7 +254,14 @@ function PayBreakdown({ r, day, mk }: { r: JobDay; day: string; mk: Mask }) {
       ))}
       {r.breakMin > 0 && r.shifts.length > 0 && <Line left="Break, unpaid" mid={mk.on ? '' : `${r.breakMin}m`} right={mk.on ? '' : '₪0'} />}
       {r.tips > 0 && <Line left="Tips" right={mk.money(r.tips, '')} />}
+      {r.travel > 0 && <Line left="Travel" right={mk.money(r.travel, '')} />}
+      {r.holiday > 0 && <Line left="Holiday pay" mid={mk.on ? '' : `${fmtDuration((r.holidayHours ?? 0) * 3600000)} × 100%`} right={mk.money(r.holiday, '')} />}
       <Line left="Total" right={mk.money(r.pay, '')} strong />
+      {r.holiday > 0 && (
+        <Text style={styles.note}>
+          Holiday pay is your average day in the 3 months before the holiday, without travel. To get it, work the day before and the day after, or be off with your employer's OK.
+        </Text>
+      )}
       {r.shifts.length > 0 && (
         <Text style={styles.note}>
           {r.job.overtime
@@ -504,8 +512,12 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
   const sum = monthSummary(s, y, m, now);
   const mk = maskFor(s);
   const anyRate = s.jobs.some(j => j.rate > 0);
-  const payslip = sum.perJob.filter(p => p.job.payslip).reduce((a, p) => a + p.wage, 0);
-  const cash = sum.perJob.filter(p => !p.job.payslip).reduce((a, p) => a + p.wage, 0);
+  const payslip = sum.perJob.filter(p => p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday, 0);
+  const cash = sum.perJob.filter(p => !p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday, 0);
+  const hols = holidaysInMonth(y, m);
+  const bigText = anyRate ? mk.money(sum.pay, 'Month pay') : mk.dur(sum.netMs, 'Month hours');
+  const bigSize = bigText.length <= 6 ? 46 : bigText.length === 7 ? 40 : 34; // the web can't shrink text to fit
+  const board = boardItems(s, y, m, now, mk);
   const net = netEstimate(payslip, cash + sum.tips, s.settings, y, m);
   const first = new Date(y, m, 1).getDay();
   const count = new Date(y, m + 1, 0).getDate();
@@ -527,8 +539,10 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
       </View>
 
       <View style={[styles.totalCard, styles.lift]}>
-        <HideBtn s={s} style={styles.hideOnCard} />
-        <Text style={[styles.totalBig, mk.on && styles.totalMasked]}>{anyRate ? mk.money(sum.pay, 'Month pay') : mk.dur(sum.netMs, 'Month hours')}</Text>
+        <View style={styles.totalHead}>
+          <Text style={[styles.totalBig, { flex: 1, fontSize: bigSize }, mk.on && styles.totalMasked]}>{bigText}</Text>
+          <HideBtn s={s} style={styles.hideOnCard} />
+        </View>
         <Text style={styles.totalSmall}>
           {mk.on ? 'Hours and workdays are hidden' : anyRate ? `${fmtDuration(sum.netMs)} over ${sum.days} ${sum.days === 1 ? 'day' : 'days'}, before tax`
             : `${sum.days} days. Add your hourly rate in Settings.`}
@@ -592,6 +606,8 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
         )}
       </View>
 
+      <Board items={board} />
+
       <View style={styles.grid}>
         {WEEK.map((w, i) => <Text key={i} style={styles.wk}>{w}</Text>)}
         {cells.map((n, i) => {
@@ -599,13 +615,15 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
           const key = `${y}-${pad(m + 1)}-${pad(n)}`;
           const det = sum.perDay[key];
           const worked = !!det && det.rows.length > 0;
-          const lead = worked ? [...det.rows].sort((a, b) => b.netMs - a.netMs)[0].job.color : C.white;
+          const holidayOnly = worked && det.rows.every(r => r.netMs === 0 && r.holiday > 0);
+          const lead = holidayOnly ? C.sun : worked ? [...det.rows].sort((a, b) => b.netMs - a.netMs)[0].job.color : C.white;
+          const holiday = hols.some(h => h.date === key);
           const rest = worked && det.rows.some(r => r.parts.rest + r.parts.rest175 + r.parts.rest200 > 0);
           const isToday = key === dayKey(t);
           return (
             <Pressable key={i} style={styles.cell} onPress={() => { tap(); setSel(key); }}
               accessibilityLabel={`${n} ${MONTHS[m]}${worked ? (mk.on ? ', worked' : `, ${fmtDuration(det.netMs)}, ${money(det.pay)}`) : ''}`}>
-              <View style={[styles.dayBox, { backgroundColor: lead }, worked && styles.dayLift, isToday && styles.today]}>
+              <View style={[styles.dayBox, { backgroundColor: lead }, holiday && !worked && styles.holidayBox, worked && styles.dayLift, isToday && styles.today]}>
                 <Text style={styles.dayNum}>{n}</Text>
                 {worked && <Text style={styles.dayAmt} numberOfLines={1}>
                   {mk.on ? 'Pay' : anyRate ? money(det.pay) : (det.netMs / 3600000).toFixed(1)}
@@ -621,18 +639,58 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
           );
         })}
       </View>
-      <View style={styles.legend}>
-        <View style={[styles.miniDot, { backgroundColor: C.sun }]} />
-        <Text style={styles.legendTxt}>Shabbat or holiday hours, paid at 150%</Text>
+      <View style={styles.legendWrap}>
+        <View style={styles.legend}>
+          <View style={[styles.miniDot, { backgroundColor: C.sun }]} />
+          <Text style={styles.legendTxt}>Shabbat or holiday hours, paid at 150%</Text>
+        </View>
+        <View style={styles.legend}>
+          <View style={[styles.legendBox, { backgroundColor: C.sun }]} />
+          <Text style={styles.legendTxt}>Paid holiday</Text>
+          <View style={[styles.legendBox, styles.holidayBox, { marginLeft: 12 }]} />
+          <Text style={styles.legendTxt}>Holiday or special day</Text>
+        </View>
       </View>
       {sel && <DaySheet day={sel} s={s} now={now} close={() => setSel(null)} />}
     </ScrollView>
   );
 }
 
+const TONE: Record<BoardItem['tone'], string> = { paid: C.sun, day: C.lilac, goal: C.mint, note: C.white };
+
+function Board({ items }: { items: BoardItem[] }) {
+  return (
+    <View style={[styles.board, styles.lift]}>
+      <Text style={styles.boardTitle}>This month</Text>
+      {items.length === 0
+        ? <Text style={styles.boardBody}>A regular month: no holidays and nothing to remember.</Text>
+        : items.map((it, i) => (
+          <View key={it.key} style={[styles.boardRow, i > 0 && styles.boardRule]}>
+            <View style={[styles.boardChip, { backgroundColor: TONE[it.tone] }]}>
+              <Text style={styles.boardChipTxt} numberOfLines={1}>{it.chip}</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.boardItemTitle}>{it.title}</Text>
+              {!!it.body && <Text style={styles.boardBody}>{it.body}</Text>}
+              {it.lines?.map(l => (
+                <View key={l} style={styles.boardLine}>
+                  <View style={styles.boardTick} />
+                  <Text style={[styles.boardBody, { flex: 1, marginTop: 0 }]}>{l}</Text>
+                </View>
+              ))}
+              {!!it.foot && <Text style={styles.boardFoot}>{it.foot}</Text>}
+            </View>
+          </View>
+        ))}
+    </View>
+  );
+}
+
 function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; close: () => void }) {
   const det = dayDetail(s, day, now);
   const mk = maskFor(s);
+  const dayHols = holidaysInMonth(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1).filter(h => h.date === day);
+  const paidHol = dayHols.find(h => h.paid);
   const [jobId, setJobId] = useState(s.settings.activeJobId || s.jobs[0].id);
   const [times, setTimes] = useState(() => lastTimes(s.shifts, jobId));
   const [err, setErr] = useState('');
@@ -677,8 +735,20 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 22, paddingBottom: 34 }}>
           <Text style={styles.sheetTitle}>{DAYS[date.getDay()]}, {dd} {MONTHS[mm - 1]}</Text>
           {anyRate && det.rows.length > 0 && (
-            <Text style={[styles.sheetTotal, mk.on && { fontSize: 22 }]}>{mk.on ? 'Pay for the day' : money(det.pay)} {!mk.on && <Text style={styles.sheetTotalSub}>for {fmtDuration(det.netMs)}</Text>}</Text>
+            <Text style={[styles.sheetTotal, mk.on && { fontSize: 22 }]}>{mk.on ? 'Pay for the day' : money(det.pay)} {!mk.on && det.netMs > 0 && <Text style={styles.sheetTotalSub}>for {fmtDuration(det.netMs)}</Text>}</Text>
           )}
+          {dayHols.length > 0 && (
+            <View style={styles.holRow}>
+              {dayHols.map(h => (
+                <View key={h.name} style={[styles.holChip, h.paid && { backgroundColor: C.sun }]}>
+                  <Text style={styles.holChipTxt}>{h.name}{h.paid ? ', paid holiday' : ''}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+          {paidHol && s.jobs.filter(j => j.rate > 0 && j.holidayPay && !det.rows.some(r => r.job.id === j.id && r.holiday > 0) && !det.rows.some(r => r.job.id === j.id && r.shifts.length)).map(j => (
+            <Text key={j.id} style={styles.note}>{mk.job(j)}: no holiday pay. {holidayCheck(s, j, day).reason}</Text>
+          ))}
           {det.rows.length === 0 && <Text style={styles.sub2}>No hours on this day yet. Add a shift below.</Text>}
 
           {det.rows.map(r => {
@@ -719,6 +789,12 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
                 )}
                 {r.job.tips && <TipsField key={`${day}${r.job.id}`} initial={r.tips} onChange={v => setTips(r.job, v)} name={mk.job(r.job)} />}
                 {r.shifts.length > 0 && <Text style={styles.netLine}>{mk.on ? 'Time worked after the break is hidden' : `Worked ${fmtDuration(r.netMs)} after the break`}</Text>}
+                {r.travel > 0 && <Text style={styles.netLine}>{mk.on ? 'Travel pay included' : `Travel pay ${money(r.travel)} included`}</Text>}
+                {r.holiday > 0 && (
+                  <Text style={styles.netLine}>
+                    {mk.on ? `Holiday pay for ${r.holidayName}` : `Holiday pay for ${r.holidayName}: your average day, ${fmtDuration((r.holidayHours ?? 0) * 3600000)}, at ${money(r.job.rate)} an hour`}
+                  </Text>
+                )}
                 {open && <PayBreakdown r={r} day={day} mk={mk} />}
               </View>
             );
@@ -1015,6 +1091,33 @@ function NotifySection({ s, now }: { s: Store; now: number }) {
   );
 }
 
+function StartField({ job, onChange }: { job: Job; onChange: (j: Job) => void }) {
+  const show = (iso: string) => (iso ? iso.split('-').reverse().join('/') : '');
+  const [v, setV] = useState(show(job.startDate));
+  const [bad, setBad] = useState(false);
+  const save = (t: string) => {
+    setV(t);
+    if (!t.trim()) { setBad(false); onChange({ ...job, startDate: '' }); return; }
+    const m = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/.exec(t.trim());
+    const d = m && new Date(+m[3], +m[2] - 1, +m[1]);
+    const ok = !!d && d.getDate() === +m![1] && d.getMonth() === +m![2] - 1;
+    setBad(!ok);
+    if (ok) onChange({ ...job, startDate: `${m![3]}-${pad(+m![2])}-${pad(+m![1])}` });
+  };
+  return (
+    <>
+      <View style={styles.toggleRow}>
+        <Text style={styles.toggleTxt}>Started on</Text>
+        <TextInput value={v} onChangeText={save} placeholder="DD/MM/YYYY" placeholderTextColor={C.soft}
+          keyboardType="numbers-and-punctuation" style={[styles.fieldSm, { width: 150, textAlign: 'center' }]} accessibilityLabel={`Start date at ${job.name}`} />
+      </View>
+      <Text style={[styles.toggleHint, bad && { color: C.coral }]}>
+        {bad ? 'Write the date like 15/07/2026.' : 'Counts the 3 months before holiday pay starts.'}
+      </Text>
+    </>
+  );
+}
+
 function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
   job: Job; canDelete: boolean; shiftCount: number; onChange: (j: Job) => void; onDelete: (j: Job) => void;
 }) {
@@ -1025,7 +1128,7 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
     const i = JOB_COLORS.indexOf(job.color);
     onChange({ ...job, color: JOB_COLORS[(i + 1) % JOB_COLORS.length] });
   };
-  const rules = [job.overtime && 'overtime', job.shabbat && 'Shabbat 150%', job.tips && 'tips', !job.payslip && 'no payslip']
+  const rules = [job.overtime && 'overtime', job.shabbat && 'Shabbat 150%', job.travel > 0 && `travel ₪${job.travel}`, job.holidayPay && 'holiday pay', job.tips && 'tips', !job.payslip && 'no payslip']
     .filter(Boolean).join(', ');
   return (
     <View style={[styles.jobCard, styles.lift]}>
@@ -1067,6 +1170,23 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
           )}
           <Toggle label="Shabbat and holidays at 150%" value={job.shabbat} onValue={v => onChange({ ...job, shabbat: v })}
             hint={`From candle lighting to Havdalah in ${PLACE}. Overtime then is 175%, then 200%.`} />
+          <NumField label="Travel per workday" value={job.travel} suffix="₪" decimal onValue={n => onChange({ ...job, travel: Math.max(0, Math.min(200, n)) })} />
+          <Text style={styles.toggleHint}>Up to ₪22.60 a day in 2026, by public transport fare. It's taxed like pay.</Text>
+          <Toggle label="Holiday pay" value={job.holidayPay} onValue={v => onChange({ ...job, holidayPay: v })}
+            hint="For the 9 holidays, when one falls on a usual workday, after 3 months at the job. Paid at your average day." />
+          <Text style={styles.fieldLbl}>Usual workdays</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+            {[0, 1, 2, 3, 4, 5, 6].map(d => {
+              const on = job.workDays.includes(d);
+              return (
+                <Pressable key={d} onPress={() => { tap(); onChange({ ...job, workDays: on ? job.workDays.filter(x => x !== d) : [...job.workDays, d].sort() }); }}
+                  style={[styles.dayChip, on && { backgroundColor: C.ink }]} accessibilityRole="checkbox" accessibilityState={{ checked: on }}>
+                  <Text style={[styles.dayChipTxt, on && { color: C.sun }]}>{WEEKDAYS[d]}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <StartField job={job} onChange={onChange} />
           <Toggle label="Tips" value={job.tips} onValue={v => onChange({ ...job, tips: v })} hint="Asks for tips when you clock out." />
           <Toggle label="On a payslip" value={job.payslip} onValue={v => onChange({ ...job, payslip: v })}
             hint="Turn off for cash pay. Then no tax comes off it in the after-tax estimate." />
@@ -1170,7 +1290,11 @@ const styles = StyleSheet.create({
   totalCard: { backgroundColor: C.ink, borderRadius: 28, padding: 20, marginTop: 8, marginBottom: 18 },
   totalBig: { fontFamily: F.black, fontSize: 46, color: C.sun },
   totalMasked: { fontSize: 32, marginTop: 6 },
-  hideOnCard: { position: 'absolute', top: 16, right: 16, zIndex: 2, borderColor: C.sun },
+  hideOnCard: { borderColor: C.sun, marginTop: 8 },
+  totalHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  boardLine: { flexDirection: 'row', gap: 8, marginTop: 4, alignItems: 'flex-start' },
+  boardTick: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.ink, marginTop: 7 },
+  boardFoot: { fontFamily: F.regular, fontSize: 12.5, color: C.soft, lineHeight: 17, marginTop: 6 },
   totalSmall: { fontFamily: F.medium, fontSize: 14, color: C.lilac, marginTop: 2 },
   cardRule: { height: 2, backgroundColor: 'rgba(237,231,255,0.2)', marginVertical: 14, borderRadius: 1 },
   goalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
@@ -1203,7 +1327,21 @@ const styles = StyleSheet.create({
   dayAmt: { fontFamily: F.bold, fontSize: 10, color: C.ink, marginTop: 1 },
   dayDots: { flexDirection: 'row', gap: 2, marginTop: 2 },
   miniDot: { width: 7, height: 7, borderRadius: 4, borderWidth: 1, borderColor: C.ink },
-  legend: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10, paddingHorizontal: 4 },
+  legend: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 },
+  legendWrap: { gap: 8, marginTop: 12 },
+  legendBox: { width: 14, height: 14, borderRadius: 4, borderWidth: 1.5, borderColor: C.ink },
+  holidayBox: { borderWidth: 2, borderColor: C.ink, borderStyle: 'dashed' },
+  board: { backgroundColor: C.white, borderRadius: 24, paddingHorizontal: 16, paddingVertical: 14, marginBottom: 18 },
+  boardTitle: { fontFamily: F.black, fontSize: 18, color: C.ink, marginBottom: 4 },
+  boardRow: { flexDirection: 'row', gap: 12, paddingVertical: 10, alignItems: 'flex-start' },
+  boardRule: { borderTopWidth: 2, borderColor: C.lilac },
+  boardChip: { width: 76, paddingVertical: 5, borderRadius: 10, borderWidth: 2, borderColor: C.ink, alignItems: 'center' },
+  boardChipTxt: { fontFamily: F.black, fontSize: 12, color: C.ink },
+  boardItemTitle: { fontFamily: F.black, fontSize: 15, color: C.ink },
+  boardBody: { fontFamily: F.regular, fontSize: 13.5, color: C.ink, lineHeight: 19, marginTop: 2 },
+  holRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8, marginBottom: 4 },
+  holChip: { paddingVertical: 5, paddingHorizontal: 12, borderRadius: 999, borderWidth: 2, borderColor: C.ink, backgroundColor: C.white },
+  holChipTxt: { fontFamily: F.bold, fontSize: 13, color: C.ink },
   legendTxt: { fontFamily: F.medium, fontSize: 13, color: C.soft },
   scrim: { flex: 1, backgroundColor: 'rgba(43,27,110,0.5)' },
   sheet: { backgroundColor: C.lilac, borderTopLeftRadius: 34, borderTopRightRadius: 34, maxHeight: '88%', borderTopWidth: 3, borderColor: C.ink },

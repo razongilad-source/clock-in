@@ -8,6 +8,10 @@ export type Job = {
   shabbat: boolean;         // 150% on Shabbat and holidays
   tips: boolean;            // ask for tips
   payslip: boolean;         // paid on a payslip, so tax comes off
+  travel: number;           // travel pay per workday, shekels
+  holidayPay: boolean;      // paid for the 9 holidays that fall on a workday
+  workDays: number[];       // usual workdays, 0 = Sunday
+  startDate: string;        // YYYY-MM-DD, or '' if not set
 };
 export type Shift = { id: string; start: string; end?: string; jobId?: string };
 export type Settings = {
@@ -42,10 +46,11 @@ export const defaultSettings: Settings = {
 
 export const jobDefaults = {
   overtime: true, dayHours: 8.6, shortDay: null, shabbat: true, tips: false, payslip: true,
+  travel: 0, holidayPay: true, workDays: [0, 1, 2, 3, 4], startDate: '',
 } satisfies Partial<Job>;
 
 export function newJob(id: string, name: string, color: string): Job {
-  return { id, name, rate: 0, breakMin: 0, color, ...jobDefaults };
+  return { id, name, rate: 0, breakMin: 0, color, ...jobDefaults, workDays: [...jobDefaults.workDays] };
 }
 
 async function read<T>(key: string, fallback: T): Promise<T> {
