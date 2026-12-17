@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  AccessibilityInfo, Animated, Easing, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch,
-  Text, TextInput, useWindowDimensions, View,
+  Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -9,44 +8,44 @@ import * as Haptics from 'expo-haptics';
 import {
   useFonts, Rubik_400Regular, Rubik_500Medium, Rubik_700Bold, Rubik_900Black,
 } from '@expo-google-fonts/rubik';
+import { FrankRuhlLibre_500Medium } from '@expo-google-fonts/frank-ruhl-libre';
 import { C, F } from './src/theme';
 import {
-  Data, DayBreaks, Job, JOB_COLORS, Settings, Shift, loadAll, saveBreaks, saveJobs, saveSettings, saveShifts,
+  Data, DayMap, Job, JOB_COLORS, Settings, Shift, loadAll, newJob, saveBreaks, saveJobs, saveSettings, saveShifts, saveTips,
 } from './src/store';
 import {
-  breakKey, dayDetail, dayKey, fmtClock, fmtDuration, hhmm, money, monthSummary, pad, shiftDay, shiftMs,
+  WEEKDAYS, dayKey, dayKeyOf, dayLabel, fmtClock, fmtDuration, hhmm, money, pad, shiftDay, shiftMs,
 } from './src/time';
+import { JobDay, PARTS, dayDetail, monthSummary } from './src/pay';
+import { netEstimate } from './src/tax';
+import { PLACE, nextRest } from './src/shabbat';
+import { canBackup, pickBackup, readBackup, restoreBackup, saveBackup } from './src/backup';
 import { scheduleMorning } from './src/notify';
 import { quoteOfDay } from './src/quotes';
 import { TimeWheel } from './src/Wheel';
-import { FrankRuhlLibre_500Medium } from '@expo-google-fonts/frank-ruhl-libre';
+import { Dial, Toast } from './src/Dial';
 
-type Tab = 'clock' | 'month' | 'jobs';
-const TABS: [Tab, string][] = [['clock', 'Clock'], ['month', 'Month'], ['jobs', 'Jobs']];
+type Tab = 'clock' | 'month' | 'settings';
+const TABS: [Tab, string][] = [['clock', 'Clock'], ['month', 'Month'], ['settings', 'Settings']];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const WEEK = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const NATIVE = Platform.OS !== 'web';
+const FORGOT_AFTER = 12 * 3600000;
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 const tap = () => { if (NATIVE) Haptics.selectionAsync().catch(() => {}); };
 const thump = () => { if (NATIVE) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {}); };
 const cheer = () => { if (NATIVE) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {}); };
-
-function useReducedMotion() {
-  const [reduced, setReduced] = useState(false);
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduced).catch(() => {});
-    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduced);
-    return () => sub?.remove?.();
-  }, []);
-  return reduced;
-}
+const num = (v: string) => parseFloat(v.replace(',', '.'));
+const monthName = (ym: string) => { const [y, m] = ym.split('-').map(Number); return `${MONTHS[m - 1].slice(0, 3)} ${y}`; };
 
 type Store = Data & {
   commitShifts: (s: Shift[]) => void;
   commitJobs: (j: Job[]) => void;
   commitSettings: (s: Settings) => void;
-  commitBreaks: (b: DayBreaks) => void;
+  commitBreaks: (b: DayMap) => void;
+  commitTips: (t: DayMap) => void;
+  reload: () => Promise<void>;
 };
 
 function Root() {
@@ -55,14 +54,14 @@ function Root() {
   const [data, setData] = useState<Data | null>(null);
   const [now, setNow] = useState(Date.now());
   const [tabW, setTabW] = useState(0);
-  const slide = useRef(new Animated.Value(0)).current;
+  const slide = React.useRef(new Animated.Value(0)).current;
 
-  useEffect(() => {
+  React.useEffect(() => {
     loadAll().then(d => { setData(d); scheduleMorning(d.settings).catch(() => {}); });
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  useEffect(() => {
+  React.useEffect(() => {
     Animated.spring(slide, {
       toValue: TABS.findIndex(t => t[0] === tab), useNativeDriver: NATIVE, friction: 8, tension: 90,
     }).start();
@@ -74,6 +73,8 @@ function Root() {
     commitJobs: j => { setData(d => d && { ...d, jobs: j }); saveJobs(j); },
     commitSettings: s => { setData(d => d && { ...d, settings: s }); saveSettings(s); },
     commitBreaks: b => { setData(d => d && { ...d, breaks: b }); saveBreaks(b); },
+    commitTips: t => { setData(d => d && { ...d, tips: t }); saveTips(t); },
+    reload: async () => { setData(await loadAll()); },
   }, [data]);
 
   if (!store) return <View style={{ flex: 1, backgroundColor: C.sun }} />;
@@ -82,9 +83,9 @@ function Root() {
     <View style={{ flex: 1, backgroundColor: tab === 'clock' ? C.sun : C.lilac }}>
       <StatusBar style="dark" />
       <View style={{ flex: 1, paddingTop: insets.top + 6 }}>
-        {tab === 'clock' && <ClockScreen s={store} now={now} />}
+        {tab === 'clock' && <ClockScreen s={store} now={now} goSettings={() => setTab('settings')} />}
         {tab === 'month' && <MonthScreen s={store} now={now} />}
-        {tab === 'jobs' && <JobsScreen s={store} />}
+        {tab === 'settings' && <SettingsScreen s={store} now={now} />}
       </View>
       <View style={[styles.tabBar, { paddingBottom: insets.bottom + 10 }]}>
         <View style={styles.tabTrack} onLayout={e => setTabW(e.nativeEvent.layout.width / TABS.length)}>
@@ -105,6 +106,71 @@ function Root() {
   );
 }
 
+/* ---------------- Small pieces ---------------- */
+
+function InfoBtn({ open, onPress, label }: { open: boolean; onPress: () => void; label: string }) {
+  return (
+    <Pressable onPress={() => { tap(); onPress(); }} hitSlop={10} accessibilityRole="button" accessibilityLabel={label}
+      accessibilityState={{ expanded: open }} style={[styles.infoBtn, open && { backgroundColor: C.white }]}>
+      <Text style={styles.infoTxt}>i</Text>
+    </Pressable>
+  );
+}
+
+function Line({ left, mid, right, strong }: { left: string; mid?: string; right?: string; strong?: boolean }) {
+  return (
+    <View style={styles.line}>
+      <Text style={[styles.lineL, strong && styles.lineStrong]}>{left}</Text>
+      {!!mid && <Text style={styles.lineM}>{mid}</Text>}
+      {!!right && <Text style={[styles.lineR, strong && styles.lineStrong]}>{right}</Text>}
+    </View>
+  );
+}
+
+function Bar({ value, goal, dark }: { value: number; goal: number; dark?: boolean }) {
+  const pct = Math.max(0, Math.min(1, goal ? value / goal : 0));
+  return (
+    <View style={[styles.bar, dark && { backgroundColor: 'rgba(255,255,255,0.18)', borderColor: C.lilac }]}
+      accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: Math.round(pct * 100) }}>
+      <View style={[styles.barFill, { width: `${pct * 100}%`, backgroundColor: pct >= 1 ? C.mint : C.sun }]} />
+    </View>
+  );
+}
+
+// Minute-by-minute pay for one job on one day.
+function PayBreakdown({ r, day }: { r: JobDay; day: string }) {
+  const H = 3600000;
+  const [y, m, d] = day.split('-').map(Number);
+  const weekend = new Date(y, m - 1, d).getDay() >= 5;
+  return (
+    <View style={styles.breakdown}>
+      {PARTS.filter(p => r.parts[p.key] > 0).map(p => (
+        <Line key={p.key} left={p.label} mid={`${fmtDuration(r.parts[p.key])} × ${Math.round(p.mult * 100)}%`}
+          right={money((r.parts[p.key] / H) * p.mult * r.job.rate)} />
+      ))}
+      {r.breakMin > 0 && r.shifts.length > 0 && <Line left="Break, unpaid" mid={`${r.breakMin}m`} right="₪0" />}
+      {r.tips > 0 && <Line left="Tips" right={money(r.tips)} />}
+      <Line left="Total" right={money(r.pay)} strong />
+      {r.shifts.length > 0 && (
+        <Text style={styles.note}>
+          {r.job.overtime
+            ? `Regular day ${fmtDuration(r.regMs)}${r.job.shortDay !== null ? ` (${WEEKDAYS[r.job.shortDay]} is the short day)` : ''}. Past that, 125% for 2 hours and 150% after.`
+            : 'Overtime by law is off for this job.'}
+          {r.breakMin > 0 ? ' The break comes off the start of the day.' : ''}
+        </Text>
+      )}
+      {r.windows.map(w => (
+        <Text key={w.start} style={styles.note}>
+          {w.title} in {PLACE}: {dayLabel(w.start)} to {dayLabel(w.end)}. Hours in it are paid at 150%.
+        </Text>
+      ))}
+      {!r.windows.length && r.job.shabbat && weekend && r.shifts.length > 0 && (
+        <Text style={styles.note}>None of these hours fell on Shabbat.</Text>
+      )}
+    </View>
+  );
+}
+
 /* ---------------- Clock ---------------- */
 
 function greeting(name: string) {
@@ -113,35 +179,109 @@ function greeting(name: string) {
   return `${p}, ${name || 'there'}`;
 }
 
-function ClockScreen({ s, now }: { s: Store; now: number }) {
+function lastTimes(shifts: Shift[], jobId: string) {
+  const last = [...shifts].reverse().find(x => x.jobId === jobId && x.end);
+  if (!last) return { ih: 8, im: 0, oh: 16, om: 30 };
+  const a = new Date(last.start), b = new Date(last.end as string);
+  return { ih: a.getHours(), im: a.getMinutes(), oh: b.getHours(), om: b.getMinutes() };
+}
+
+function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings: () => void }) {
   const { width } = useWindowDimensions();
   const open = s.shifts.find(x => !x.end);
   const active = s.jobs.find(j => j.id === (open?.jobId ?? s.settings.activeJobId)) ?? s.jobs[0];
   const today = dayKey(new Date(now));
-  const day = dayDetail(s.shifts, s.jobs, s.breaks, today, now);
+  const day = dayDetail(s, today, now);
   const d = new Date(now);
-  const month = monthSummary(s.shifts, s.jobs, s.breaks, d.getFullYear(), d.getMonth(), now);
+  const month = monthSummary(s, d.getFullYear(), d.getMonth(), now);
   const anyRate = s.jobs.some(j => j.rate > 0);
-  const breakToday = day.rows.reduce((a, r) => a + r.breakMin, 0);
+  const breakToday = day.rows.reduce((a, r) => a + (r.shifts.length ? r.breakMin : 0), 0);
   const quote = quoteOfDay(d);
   const [areaH, setAreaH] = useState(0);
   const dial = Math.max(170, Math.min(340, width - 40, areaH - 6));
   const [toast, setToast] = useState<string | null>(null);
+  const [tipsAsk, setTipsAsk] = useState<{ day: string; job: Job } | null>(null);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [fixing, setFixing] = useState<{ h: number; m: number } | null>(null);
+  const forgot = open && now - new Date(open.start).getTime() > FORGOT_AFTER && dismissed !== open.id ? open : null;
+  const lastBackup = s.settings.lastBackup ? new Date(s.settings.lastBackup).getTime() : 0;
+  const needBackup = canBackup && (lastBackup ? now - lastBackup > 14 * 86400000 : s.shifts.length >= 10);
+
+  const closeShift = (shift: Shift, end: Date) => {
+    const next = s.shifts.map(x => (x.id === shift.id ? { ...x, end: end.toISOString() } : x));
+    s.commitShifts(next);
+    const job = s.jobs.find(j => j.id === shift.jobId) ?? active;
+    const sd = shiftDay(shift);
+    const after = dayDetail({ ...s, shifts: next }, sd, end.getTime());
+    const len = fmtDuration(shiftMs({ ...shift, end: end.toISOString() }));
+    setToast(anyRate ? `Saved ${len}. ${sd === today ? 'Today' : 'That day'} so far ${money(after.pay)}` : `Saved ${len}`);
+    if (job.tips) setTipsAsk({ day: sd, job });
+  };
 
   const press = () => {
     thump();
-    if (open) {
-      const end = new Date();
-      const next = s.shifts.map(x => (x.id === open.id ? { ...x, end: end.toISOString() } : x));
-      s.commitShifts(next);
-      const after = dayDetail(next, s.jobs, s.breaks, today, end.getTime());
-      const len = fmtDuration(shiftMs({ ...open, end: end.toISOString() }));
-      setToast(anyRate ? `Saved ${len}. Today so far ${money(after.pay)}` : `Saved ${len}`);
-    } else {
+    if (open) closeShift(open, new Date());
+    else {
+      setTipsAsk(null);
       s.commitShifts([...s.shifts, { id: uid(), start: new Date().toISOString(), jobId: active.id }]);
     }
     cheer();
   };
+
+  const startFix = () => {
+    if (!forgot) return;
+    const job = s.jobs.find(j => j.id === forgot.jobId) ?? active;
+    const guess = new Date(new Date(forgot.start).getTime() + (job.dayHours * 60 + job.breakMin) * 60000);
+    setFixing({ h: guess.getHours(), m: (Math.round(guess.getMinutes() / 5) * 5) % 60 });
+  };
+  const saveFix = () => {
+    if (!forgot || !fixing) return;
+    const st = new Date(forgot.start);
+    let end = new Date(st.getFullYear(), st.getMonth(), st.getDate(), fixing.h, fixing.m);
+    if (end <= st) end = new Date(end.getTime() + 86400000);
+    closeShift(forgot, end); setFixing(null); cheer();
+  };
+
+  let card: React.ReactNode;
+  if (forgot) {
+    const job = s.jobs.find(j => j.id === forgot.jobId) ?? active;
+    card = (
+      <View style={[styles.alert, styles.lift]} accessibilityRole="alert">
+        <Text style={styles.alertTitle}>Still at {job.name}?</Text>
+        <Text style={styles.alertTxt}>
+          You clocked in {dayLabel(new Date(forgot.start).getTime())}, {fmtDuration(now - new Date(forgot.start).getTime())} ago.
+          If you forgot to clock out, set the time you left.
+        </Text>
+        {!fixing && (
+          <View style={styles.btnRow}>
+            <Pressable onPress={startFix} style={[styles.smallBtn, { backgroundColor: C.ink }]}>
+              <Text style={[styles.smallBtnTxt, { color: C.sun }]}>Set out time</Text>
+            </Pressable>
+            <Pressable onPress={() => setDismissed(forgot.id)} style={styles.smallBtn}>
+              <Text style={styles.smallBtnTxt}>I'm still here</Text>
+            </Pressable>
+          </View>
+        )}
+      </View>
+    );
+  } else if (tipsAsk) {
+    card = <TipsPrompt key={tipsAsk.day + tipsAsk.job.id} s={s} day={tipsAsk.day} job={tipsAsk.job} done={() => setTipsAsk(null)} />;
+  } else if (needBackup) {
+    card = (
+      <Pressable onPress={goSettings} style={styles.nudge} accessibilityRole="button">
+        <Text style={styles.nudgeTxt}>
+          {lastBackup ? `Last backup was ${Math.floor((now - lastBackup) / 86400000)} days ago.` : 'Your hours live only on this phone.'} Back them up in Settings.
+        </Text>
+      </Pressable>
+    );
+  } else {
+    card = (
+      <View style={styles.quote}>
+        <Text style={styles.quoteText}>{quote.text}</Text>
+        <Text style={styles.quoteSrc}>{quote.source}</Text>
+      </View>
+    );
+  }
 
   return (
     <View style={{ flex: 1, paddingHorizontal: 22 }}>
@@ -149,13 +289,9 @@ function ClockScreen({ s, now }: { s: Store; now: number }) {
       <Text style={styles.sub}>
         {open ? `In at ${active.name} since ${hhmm(open.start)}. Tap when you swipe out.` : 'Tap when you swipe your card in.'}
       </Text>
+      {card}
 
-      <View style={styles.quote}>
-        <Text style={styles.quoteText}>{quote.text}</Text>
-        <Text style={styles.quoteSrc}>{quote.source}</Text>
-      </View>
-
-      {s.jobs.length > 1 && (
+      {s.jobs.length > 1 && !fixing && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginTop: 12 }}
           contentContainerStyle={{ gap: 8 }}>
           {s.jobs.map(j => {
@@ -174,9 +310,19 @@ function ClockScreen({ s, now }: { s: Store; now: number }) {
       )}
 
       <View style={styles.center} onLayout={e => setAreaH(e.nativeEvent.layout.height)}>
-        {areaH > 0 && <Dial size={dial} active={!!open} hours={open ? shiftMs(open, now) / 3600000 : 0} onPress={press}
-          label={open ? 'Clock out' : 'Clock in'}
-          time={open ? fmtClock(shiftMs(open, now)) : hhmm(new Date(now).toISOString())} />}
+        {fixing ? (
+          <View style={{ width: '100%', maxWidth: 260 }}>
+            <View style={{ flexDirection: 'row' }}>
+              <TimeWheel label="Out" h={fixing.h} m={fixing.m} tint={C.lilac} onChange={(h, m) => setFixing({ h, m })} />
+            </View>
+            <Pressable onPress={saveFix} style={[styles.btn, styles.lift]}><Text style={styles.btnTxt}>Save out time</Text></Pressable>
+            <Pressable onPress={() => setFixing(null)} style={{ padding: 10 }}><Text style={styles.close}>Cancel</Text></Pressable>
+          </View>
+        ) : areaH > 0 && (
+          <Dial size={dial} active={!!open} hours={open ? shiftMs(open, now) / 3600000 : 0} onPress={press}
+            label={open ? 'Clock out' : 'Clock in'}
+            time={open ? fmtClock(shiftMs(open, now)) : hhmm(now)} />
+        )}
       </View>
 
       <View style={styles.row}>
@@ -187,8 +333,17 @@ function ClockScreen({ s, now }: { s: Store; now: number }) {
         </View>
         <View style={[styles.pill, styles.lift, { backgroundColor: C.mint }]}>
           <Text style={styles.pillNum}>{anyRate ? money(month.pay) : fmtDuration(month.netMs)}</Text>
-          {anyRate && <Text style={styles.pillSmall}>{fmtDuration(month.netMs)}</Text>}
-          <Text style={styles.pillLbl}>{MONTHS[d.getMonth()]} so far</Text>
+          {s.settings.goal > 0 ? (
+            <>
+              <Bar value={month.pay} goal={s.settings.goal} />
+              <Text style={styles.pillLbl}>{Math.round((month.pay / s.settings.goal) * 100)}% of {money(s.settings.goal)}</Text>
+            </>
+          ) : (
+            <>
+              <Text style={styles.pillSmall}>{fmtDuration(month.netMs)}</Text>
+              <Text style={styles.pillLbl}>{MONTHS[d.getMonth()]} so far</Text>
+            </>
+          )}
         </View>
       </View>
       {toast && <Toast text={toast} onDone={() => setToast(null)} />}
@@ -196,106 +351,28 @@ function ClockScreen({ s, now }: { s: Store; now: number }) {
   );
 }
 
-// The 3D button sits in a clock dial. Each tick is 15 minutes; lit ticks show the running shift (up to 12h).
-function Dial({ size, active, hours, onPress, label, time }: {
-  size: number; active: boolean; hours: number; onPress: () => void; label: string; time: string;
-}) {
-  const reduced = useReducedMotion();
-  const press = useRef(new Animated.Value(0)).current;
-  const pulse = useRef(new Animated.Value(0)).current;
-  const B = size * 0.72;
-  const depth = Math.round(B * 0.06);
-  const R = size / 2 - 8;
-  const lit = active ? Math.min(48, Math.floor(hours * 4) + 1) : 0;
-  const face = active ? C.coral : C.ink;
-  const side = active ? '#B93434' : '#150B3F';
-
-  useEffect(() => {
-    if (!active || reduced) { pulse.setValue(0); return; }
-    const loop = Animated.loop(Animated.timing(pulse, {
-      toValue: 1, duration: 2000, easing: Easing.out(Easing.quad), useNativeDriver: NATIVE,
-    }));
-    loop.start();
-    return () => loop.stop();
-  }, [active, reduced, pulse]);
-
-  const to = (v: number) => Animated.spring(press, {
-    toValue: v, useNativeDriver: NATIVE, speed: 40, bounciness: v ? 0 : 12,
-  }).start();
-
-  const ticks = useMemo(() => Array.from({ length: 48 }, (_, i) => {
-    const a = (i / 48) * Math.PI * 2;
-    const major = i % 4 === 0;
-    const h = major ? 16 : 9;
-    const w = major ? 5 : 3;
-    return {
-      i, w, h,
-      left: size / 2 + R * Math.sin(a) - w / 2,
-      top: size / 2 - R * Math.cos(a) - h / 2,
-      rot: `${(i / 48) * 360}deg`,
-    };
-  }), [size, R]);
-
-  const top = (size - B) / 2 - depth / 2;
+function TipsPrompt({ s, day, job, done }: { s: Store; day: string; job: Job; done: () => void }) {
+  const key = dayKeyOf(day, job.id);
+  const [v, setV] = useState(s.tips[key] ? String(s.tips[key]) : '');
+  const save = () => {
+    const n = num(v);
+    const next = { ...s.tips };
+    if (Number.isFinite(n) && n > 0) next[key] = n; else delete next[key];
+    s.commitTips(next); cheer(); done();
+  };
   return (
-    <View style={{ width: size, height: size }}>
-      {ticks.map(t => (
-        <View key={t.i} style={{
-          position: 'absolute', left: t.left, top: t.top, width: t.w, height: t.h, borderRadius: t.w,
-          backgroundColor: t.i < lit ? C.ink : 'rgba(43,27,110,0.18)', transform: [{ rotate: t.rot }],
-        }} />
-      ))}
-      {active && !reduced && (
-        <Animated.View pointerEvents="none" style={{
-          position: 'absolute', left: (size - B) / 2, top, width: B, height: B, borderRadius: B / 2,
-          borderWidth: 6, borderColor: C.coral,
-          opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0] }),
-          transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.22] }) }],
-        }} />
-      )}
-      <View style={{
-        position: 'absolute', left: (size - B) / 2, top: top + depth, width: B, height: B,
-        borderRadius: B / 2, backgroundColor: side, borderWidth: 5, borderColor: C.ink,
-      }} />
-      <Pressable onPress={onPress} onPressIn={() => to(1)} onPressOut={() => to(0)}
-        accessibilityRole="button" accessibilityLabel={label}
-        style={{ position: 'absolute', left: (size - B) / 2, top, width: B, height: B + depth }}>
-        <Animated.View style={{
-          width: B, height: B, borderRadius: B / 2, backgroundColor: face, borderWidth: 5, borderColor: C.ink,
-          alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
-          transform: [{ translateY: press.interpolate({ inputRange: [0, 1], outputRange: [0, depth - 2] }) }],
-        }}>
-          <View pointerEvents="none" style={{
-            position: 'absolute', top: B * 0.06, width: B * 0.64, height: B * 0.28, borderRadius: B,
-            backgroundColor: 'rgba(255,255,255,0.14)',
-          }} />
-          <View pointerEvents="none" style={{
-            position: 'absolute', top: 8, left: 8, right: 8, bottom: 8, borderRadius: B,
-            borderWidth: 2, borderColor: 'rgba(255,255,255,0.12)',
-          }} />
-          <Text style={[styles.bigTop, { fontSize: B * 0.16 }]}>{label}</Text>
-          <Text style={[styles.bigTime, { fontSize: B * 0.1 }]}>{time}</Text>
-        </Animated.View>
-      </Pressable>
+    <View style={[styles.alert, styles.lift]}>
+      <Text style={styles.alertTitle}>Tips at {job.name}?</Text>
+      <View style={styles.btnRow}>
+        <Text style={styles.shekel}>₪</Text>
+        <TextInput value={v} onChangeText={setV} keyboardType="decimal-pad" placeholder="0" placeholderTextColor={C.soft}
+          style={[styles.tipsInput, { flex: 1 }]} accessibilityLabel={`Tips at ${job.name}`} onSubmitEditing={save} />
+        <Pressable onPress={save} style={[styles.smallBtn, { backgroundColor: C.ink }]}>
+          <Text style={[styles.smallBtnTxt, { color: C.sun }]}>Save</Text>
+        </Pressable>
+        <Pressable onPress={done} style={styles.smallBtn}><Text style={styles.smallBtnTxt}>Skip</Text></Pressable>
+      </View>
     </View>
-  );
-}
-
-function Toast({ text, onDone }: { text: string; onDone: () => void }) {
-  const y = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.sequence([
-      Animated.spring(y, { toValue: 1, useNativeDriver: NATIVE, bounciness: 10 }),
-      Animated.delay(2600),
-      Animated.timing(y, { toValue: 0, duration: 220, useNativeDriver: NATIVE }),
-    ]).start(onDone);
-  }, [y, onDone]);
-  return (
-    <Animated.View accessibilityLiveRegion="polite" style={[styles.toast, styles.lift, {
-      opacity: y, transform: [{ translateY: y.interpolate({ inputRange: [0, 1], outputRange: [-30, 0] }) }],
-    }]}>
-      <Text style={styles.toastText}>{text}</Text>
-    </Animated.View>
   );
 }
 
@@ -306,15 +383,26 @@ function MonthScreen({ s, now }: { s: Store; now: number }) {
   const [y, setY] = useState(t.getFullYear());
   const [m, setM] = useState(t.getMonth());
   const [sel, setSel] = useState<string | null>(null);
-  const sum = monthSummary(s.shifts, s.jobs, s.breaks, y, m, now);
+  const [netOpen, setNetOpen] = useState(false);
+  const [goalEdit, setGoalEdit] = useState<string | null>(null);
+  const sum = monthSummary(s, y, m, now);
   const anyRate = s.jobs.some(j => j.rate > 0);
+  const payslip = sum.perJob.filter(p => p.job.payslip).reduce((a, p) => a + p.wage, 0);
+  const cash = sum.perJob.filter(p => !p.job.payslip).reduce((a, p) => a + p.wage, 0);
+  const net = netEstimate(payslip, cash + sum.tips, s.settings, y, m);
   const first = new Date(y, m, 1).getDay();
   const count = new Date(y, m + 1, 0).getDate();
   const cells: (number | null)[] = [...Array(first).fill(null), ...Array.from({ length: count }, (_, i) => i + 1)];
   const go = (dir: number) => { tap(); const d = new Date(y, m + dir, 1); setY(d.getFullYear()); setM(d.getMonth()); };
+  const saveGoal = () => {
+    if (goalEdit === null) return;
+    const n = num(goalEdit);
+    s.commitSettings({ ...s.settings, goal: Number.isFinite(n) && n > 0 ? Math.round(n) : 0 });
+    setGoalEdit(null); cheer();
+  };
 
   return (
-    <ScrollView contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 28 }}>
+    <ScrollView contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 28 }} keyboardShouldPersistTaps="handled">
       <View style={styles.monthHead}>
         <Pressable onPress={() => go(-1)} hitSlop={12} accessibilityLabel="Previous month"><Text style={styles.arrow}>‹</Text></Pressable>
         <Text style={styles.monthTitle} accessibilityRole="header">{MONTHS[m]} {y}</Text>
@@ -324,17 +412,66 @@ function MonthScreen({ s, now }: { s: Store; now: number }) {
       <View style={[styles.totalCard, styles.lift]}>
         <Text style={styles.totalBig}>{anyRate ? money(sum.pay) : fmtDuration(sum.netMs)}</Text>
         <Text style={styles.totalSmall}>
-          {anyRate ? `${fmtDuration(sum.netMs)} over ${sum.days} ${sum.days === 1 ? 'day' : 'days'}, breaks taken off`
-            : `${sum.days} days. Add your hourly rate in Jobs.`}
+          {anyRate ? `${fmtDuration(sum.netMs)} over ${sum.days} ${sum.days === 1 ? 'day' : 'days'}, before tax`
+            : `${sum.days} days. Add your hourly rate in Settings.`}
         </Text>
         {sum.perJob.length > 1 && sum.perJob.map(p => (
           <View key={p.job.id} style={styles.jobLine}>
             <View style={[styles.chipDot, { backgroundColor: p.job.color, borderColor: C.lilac }]} />
             <Text style={styles.jobLineName} numberOfLines={1}>{p.job.name}</Text>
             <Text style={styles.jobLineVal}>{fmtDuration(p.netMs)}</Text>
-            <Text style={[styles.jobLineVal, { color: C.sun, minWidth: 64, textAlign: 'right' }]}>{money(p.pay)}</Text>
+            <Text style={[styles.jobLineVal, { color: C.sun, minWidth: 64, textAlign: 'right' }]}>{money(p.wage + p.tips)}</Text>
           </View>
         ))}
+
+        <View style={styles.cardRule} />
+        {goalEdit !== null ? (
+          <View style={[styles.btnRow, { marginTop: 0 }]}>
+            <Text style={[styles.shekel, { color: C.lilac }]}>₪</Text>
+            <TextInput value={goalEdit} onChangeText={setGoalEdit} keyboardType="number-pad" autoFocus onSubmitEditing={saveGoal}
+              style={[styles.tipsInput, { flex: 1 }]} placeholder="Monthly goal" placeholderTextColor={C.soft} accessibilityLabel="Monthly goal" />
+            <Pressable onPress={saveGoal} style={[styles.smallBtn, { backgroundColor: C.sun }]}><Text style={styles.smallBtnTxt}>Save</Text></Pressable>
+          </View>
+        ) : s.settings.goal > 0 ? (
+          <Pressable onPress={() => setGoalEdit(String(s.settings.goal))} accessibilityRole="button" accessibilityLabel="Edit monthly goal">
+            <View style={styles.goalHead}>
+              <Text style={styles.goalTxt}>{money(sum.pay)} of {money(s.settings.goal)} goal</Text>
+              <Text style={styles.goalEdit}>Edit</Text>
+            </View>
+            <Bar value={sum.pay} goal={s.settings.goal} dark />
+            <Text style={styles.goalSub}>
+              {sum.pay >= s.settings.goal ? 'Goal reached. Nice work.' : `${money(s.settings.goal - sum.pay)} to go`}
+            </Text>
+          </Pressable>
+        ) : (
+          <Pressable onPress={() => setGoalEdit('')} accessibilityRole="button"><Text style={styles.goalEdit}>Set a monthly goal</Text></Pressable>
+        )}
+
+        {anyRate && sum.pay > 0 && (
+          <>
+            <View style={styles.cardRule} />
+            <View style={styles.goalHead}>
+              <Text style={styles.netTxt}>About {money(net.net)} after tax</Text>
+              <InfoBtn open={netOpen} onPress={() => setNetOpen(!netOpen)} label="How the after-tax estimate works" />
+            </View>
+            {netOpen && (
+              <View style={styles.breakdown}>
+                <Line left="On payslips, gross" right={money(net.gross)} />
+                <Line left="Income tax" mid={`after ${net.points.total} credit points`} right={`−${money(net.tax)}`} />
+                <Line left="National + health insurance" right={`−${money(net.ni)}`} />
+                {net.pension > 0 && <Line left={`Pension ${s.settings.pension}%`} right={`−${money(net.pension)}`} />}
+                {cash > 0 && <Line left="Not on a payslip" right={`+${money(cash)}`} />}
+                {sum.tips > 0 && <Line left="Tips" right={`+${money(sum.tips)}`} />}
+                <Line left="Estimated net" right={money(net.net)} strong />
+                <Text style={styles.note}>
+                  2026 rates. Credit points: {s.settings.points} as a resident
+                  {net.points.soldier ? `, plus 2 as a discharged soldier until ${monthName(s.settings.soldierTo)}` : ''}.
+                  Weekly overtime past 42 hours isn't counted. Your payslip has the final numbers.
+                </Text>
+              </View>
+            )}
+          </>
+        )}
       </View>
 
       <View style={styles.grid}>
@@ -345,6 +482,7 @@ function MonthScreen({ s, now }: { s: Store; now: number }) {
           const det = sum.perDay[key];
           const worked = !!det && det.rows.length > 0;
           const lead = worked ? [...det.rows].sort((a, b) => b.netMs - a.netMs)[0].job.color : C.white;
+          const rest = worked && det.rows.some(r => r.parts.rest + r.parts.rest175 + r.parts.rest200 > 0);
           const isToday = key === dayKey(t);
           return (
             <Pressable key={i} style={styles.cell} onPress={() => { tap(); setSel(key); }}
@@ -354,9 +492,10 @@ function MonthScreen({ s, now }: { s: Store; now: number }) {
                 {worked && <Text style={styles.dayAmt} numberOfLines={1}>
                   {anyRate ? money(det.pay) : (det.netMs / 3600000).toFixed(1)}
                 </Text>}
-                {worked && det.rows.length > 1 && (
+                {worked && (det.rows.length > 1 || rest) && (
                   <View style={styles.dayDots}>
-                    {det.rows.map(r => <View key={r.job.id} style={[styles.miniDot, { backgroundColor: r.job.color }]} />)}
+                    {det.rows.length > 1 && det.rows.map(r => <View key={r.job.id} style={[styles.miniDot, { backgroundColor: r.job.color }]} />)}
+                    {rest && <View style={[styles.miniDot, { backgroundColor: C.sun }]} />}
                   </View>
                 )}
               </View>
@@ -364,43 +503,52 @@ function MonthScreen({ s, now }: { s: Store; now: number }) {
           );
         })}
       </View>
+      <View style={styles.legend}>
+        <View style={[styles.miniDot, { backgroundColor: C.sun }]} />
+        <Text style={styles.legendTxt}>Shabbat or holiday hours, paid at 150%</Text>
+      </View>
       {sel && <DaySheet day={sel} s={s} now={now} close={() => setSel(null)} />}
     </ScrollView>
   );
 }
 
-// Start the wheels at this job's most recent shift times, so a regular shift is one tap.
-function lastTimes(shifts: Shift[], jobId: string) {
-  const last = [...shifts].reverse().find(x => x.jobId === jobId && x.end);
-  if (!last) return { ih: 8, im: 0, oh: 16, om: 30 };
-  const a = new Date(last.start), b = new Date(last.end as string);
-  return { ih: a.getHours(), im: a.getMinutes(), oh: b.getHours(), om: b.getMinutes() };
-}
-
 function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; close: () => void }) {
-  const det = dayDetail(s.shifts, s.jobs, s.breaks, day, now);
+  const det = dayDetail(s, day, now);
   const [jobId, setJobId] = useState(s.settings.activeJobId || s.jobs[0].id);
   const [times, setTimes] = useState(() => lastTimes(s.shifts, jobId));
   const [err, setErr] = useState('');
-  const pickJob = (id: string) => { tap(); setJobId(id); setTimes(lastTimes(s.shifts, id)); setErr(''); };
-  const span = ((times.oh * 60 + times.om) - (times.ih * 60 + times.im) + 1440) % 1440;
-  const addJob = s.jobs.find(j => j.id === jobId) ?? s.jobs[0];
+  const [info, setInfo] = useState<Record<string, boolean>>({});
   const [yy, mm, dd] = day.split('-').map(Number);
   const date = new Date(yy, mm - 1, dd);
   const anyRate = s.jobs.some(j => j.rate > 0);
+  const span = ((times.oh * 60 + times.om) - (times.ih * 60 + times.im) + 1440) % 1440;
+  const addJob = s.jobs.find(j => j.id === jobId) ?? s.jobs[0];
 
+  // What this shift would add, with overtime and Shabbat worked out.
+  const draft = (): Shift => {
+    const start = new Date(yy, mm - 1, dd, times.ih, times.im);
+    return { id: 'draft', jobId, start: start.toISOString(), end: new Date(start.getTime() + span * 60000).toISOString() };
+  };
+  const preview = span > 0 && addJob.rate > 0
+    ? dayDetail({ ...s, shifts: [...s.shifts, draft()] }, day, now).wage - det.wage : 0;
+
+  const pickJob = (id: string) => { tap(); setJobId(id); setTimes(lastTimes(s.shifts, id)); setErr(''); };
   const add = () => {
     if (span === 0) { setErr('In and out are the same time. Move one of the wheels.'); return; }
-    const start = new Date(yy, mm - 1, dd, times.ih, times.im);
-    const end = new Date(start.getTime() + span * 60000); // an out time before the in time ends the next day
-    s.commitShifts([...s.shifts, { id: uid(), start: start.toISOString(), end: end.toISOString(), jobId }]);
+    s.commitShifts([...s.shifts, { ...draft(), id: uid() }]);
     setErr(''); cheer();
   };
   const setBreak = (job: Job, text: string) => {
     const n = parseInt(text.replace(/\D/g, ''), 10);
     const next = { ...s.breaks };
-    if (Number.isNaN(n)) delete next[breakKey(day, job.id)]; else next[breakKey(day, job.id)] = Math.min(n, 600);
+    if (Number.isNaN(n)) delete next[dayKeyOf(day, job.id)]; else next[dayKeyOf(day, job.id)] = Math.min(n, 600);
     s.commitBreaks(next);
+  };
+  const setTips = (job: Job, text: string) => {
+    const n = num(text);
+    const next = { ...s.tips };
+    if (Number.isFinite(n) && n > 0) next[dayKeyOf(day, job.id)] = n; else delete next[dayKeyOf(day, job.id)];
+    s.commitTips(next);
   };
 
   return (
@@ -415,19 +563,21 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
           {det.rows.length === 0 && <Text style={styles.sub2}>No hours on this day yet. Add a shift below.</Text>}
 
           {det.rows.map(r => {
-            const custom = typeof s.breaks[breakKey(day, r.job.id)] === 'number';
+            const custom = typeof s.breaks[dayKeyOf(day, r.job.id)] === 'number';
+            const open = !!info[r.job.id];
             return (
               <View key={r.job.id} style={styles.jobBlock}>
                 <View style={styles.jobBlockHead}>
                   <View style={[styles.chipDot, { backgroundColor: r.job.color }]} />
                   <Text style={styles.jobBlockName}>{r.job.name}</Text>
                   {r.job.rate > 0 && <Text style={styles.jobBlockPay}>{money(r.pay)}</Text>}
+                  <InfoBtn open={open} onPress={() => setInfo({ ...info, [r.job.id]: !open })} label={`Pay details for ${r.job.name}`} />
                 </View>
                 {r.shifts.map(x => (
                   <View key={x.id} style={styles.shiftRow}>
                     <Text style={styles.shiftTxt}>
                       {hhmm(x.start)} to {x.end ? hhmm(x.end) : 'now'}
-                      {x.end && shiftDay({ ...x, start: x.end }) !== day ? ' (+1)' : ''}
+                      {x.end && dayKey(new Date(x.end)) !== day ? ' (+1)' : ''}
                     </Text>
                     <Text style={styles.shiftDur}>{fmtDuration(shiftMs(x, now))}</Text>
                     <Pressable onPress={() => s.commitShifts(s.shifts.filter(q => q.id !== x.id))} hitSlop={10}
@@ -436,24 +586,28 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
                     </Pressable>
                   </View>
                 ))}
-                <View style={styles.breakRow}>
-                  <Text style={styles.breakLbl}>Break</Text>
-                  <TextInput value={String(r.breakMin)} onChangeText={v => setBreak(r.job, v)} keyboardType="number-pad"
-                    style={styles.breakInput} accessibilityLabel={`Break minutes for ${r.job.name}`} selectTextOnFocus />
-                  <Text style={styles.breakLbl}>min</Text>
-                  <View style={{ flex: 1 }} />
-                  {custom
-                    ? <Pressable onPress={() => setBreak(r.job, '')} hitSlop={8}><Text style={styles.link}>Use default ({r.job.breakMin}m)</Text></Pressable>
-                    : <Text style={styles.breakHint}>default</Text>}
-                </View>
-                <Text style={styles.netLine}>Worked {fmtDuration(r.netMs)} after the break</Text>
+                {r.shifts.length > 0 && (
+                  <View style={styles.breakRow}>
+                    <Text style={styles.breakLbl}>Break</Text>
+                    <TextInput value={String(r.breakMin)} onChangeText={v => setBreak(r.job, v)} keyboardType="number-pad"
+                      style={styles.breakInput} accessibilityLabel={`Break minutes for ${r.job.name}`} selectTextOnFocus />
+                    <Text style={styles.breakLbl}>min</Text>
+                    <View style={{ flex: 1 }} />
+                    {custom
+                      ? <Pressable onPress={() => setBreak(r.job, '')} hitSlop={8}><Text style={styles.link}>Use default ({r.job.breakMin}m)</Text></Pressable>
+                      : <Text style={styles.breakHint}>default</Text>}
+                  </View>
+                )}
+                {r.job.tips && <TipsField key={`${day}${r.job.id}`} initial={r.tips} onChange={v => setTips(r.job, v)} name={r.job.name} />}
+                {r.shifts.length > 0 && <Text style={styles.netLine}>Worked {fmtDuration(r.netMs)} after the break</Text>}
+                {open && <PayBreakdown r={r} day={day} />}
               </View>
             );
           })}
 
           <Text style={styles.label}>Add a shift</Text>
           {s.jobs.length > 1 && (
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
               {s.jobs.map(j => (
                 <Pressable key={j.id} onPress={() => pickJob(j.id)}
                   style={[styles.chip, j.id === jobId && { backgroundColor: j.color }]}
@@ -466,17 +620,15 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
           )}
           <View style={styles.addRow}>
             <TimeWheel label="In" h={times.ih} m={times.im} tint={C.sun}
-              onChange={(h, m) => { setTimes(t => ({ ...t, ih: h, im: m })); setErr(''); }} />
+              onChange={(h, mi) => { setTimes(t => ({ ...t, ih: h, im: mi })); setErr(''); }} />
             <TimeWheel label="Out" h={times.oh} m={times.om} tint={C.lilac}
-              onChange={(h, m) => { setTimes(t => ({ ...t, oh: h, om: m })); setErr(''); }} />
+              onChange={(h, mi) => { setTimes(t => ({ ...t, oh: h, om: mi })); setErr(''); }} />
           </View>
           {span > 0 && (
             <View style={styles.spanRow}>
               <Text style={styles.spanTxt}>{fmtDuration(span * 60000)} shift</Text>
               {times.oh * 60 + times.om < times.ih * 60 + times.im && <Text style={styles.nextDay}>ends next day</Text>}
-              {addJob.rate > 0 && <Text style={styles.spanPay}>
-                {money((Math.max(0, span - addJob.breakMin) / 60) * addJob.rate)}{addJob.breakMin ? ` after ${addJob.breakMin}m break` : ''}
-              </Text>}
+              {preview > 0 && <Text style={styles.spanPay}>+{money(preview)}</Text>}
             </View>
           )}
           {!!err && <Text style={styles.err}>{err}</Text>}
@@ -488,22 +640,73 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
   );
 }
 
-/* ---------------- Jobs ---------------- */
+function TipsField({ initial, onChange, name }: { initial: number; onChange: (v: string) => void; name: string }) {
+  const [v, setV] = useState(initial ? String(initial) : '');
+  return (
+    <View style={styles.breakRow}>
+      <Text style={styles.breakLbl}>Tips</Text>
+      <View style={{ flex: 1 }} />
+      <Text style={styles.breakLbl}>₪</Text>
+      <TextInput value={v} onChangeText={t => { setV(t); onChange(t); }} keyboardType="decimal-pad" placeholder="0"
+        placeholderTextColor={C.soft} style={[styles.breakInput, { width: 84 }]} accessibilityLabel={`Tips at ${name}`} />
+    </View>
+  );
+}
 
-function JobsScreen({ s }: { s: Store }) {
-  const [name, setName] = useState(s.settings.name);
+/* ---------------- Settings ---------------- */
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <View style={[styles.jobCard, styles.lift]}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      {children}
+    </View>
+  );
+}
+
+function NumField({ label, value, onValue, suffix, width = 90, decimal }: {
+  label: string; value: number; onValue: (n: number) => void; suffix?: string; width?: number; decimal?: boolean;
+}) {
+  const [v, setV] = useState(value ? String(value) : '');
+  return (
+    <View style={styles.toggleRow}>
+      <Text style={styles.toggleTxt}>{label}</Text>
+      <TextInput value={v} keyboardType={decimal ? 'decimal-pad' : 'number-pad'} placeholder="0" placeholderTextColor={C.soft}
+        onChangeText={t => { setV(t); const n = num(t); onValue(Number.isFinite(n) ? n : 0); }}
+        style={[styles.fieldSm, { width, textAlign: 'center' }]} accessibilityLabel={label} />
+      {!!suffix && <Text style={styles.suffix}>{suffix}</Text>}
+    </View>
+  );
+}
+
+function Toggle({ label, hint, value, onValue }: { label: string; hint?: string; value: boolean; onValue: (v: boolean) => void }) {
+  return (
+    <View style={styles.toggleRow}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.toggleTxt}>{label}</Text>
+        {!!hint && <Text style={styles.toggleHint}>{hint}</Text>}
+      </View>
+      <Switch value={value} onValueChange={v => { tap(); onValue(v); }} trackColor={{ true: C.mint, false: '#CFC8EC' }}
+        thumbColor={C.white} accessibilityLabel={label} />
+    </View>
+  );
+}
+
+function SettingsScreen({ s, now }: { s: Store; now: number }) {
   const [time, setTime] = useState(`${pad(s.settings.hour)}:${pad(s.settings.minute)}`);
+  const [restore, setRestore] = useState<{ text: string; shifts: number } | null>(null);
+  const [msg, setMsg] = useState('');
+  const set = (patch: Partial<Settings>) => s.commitSettings({ ...s.settings, ...patch });
   const update = (j: Job) => s.commitJobs(s.jobs.map(x => (x.id === j.id ? j : x)));
   const remove = (j: Job) => {
     const jobs = s.jobs.filter(x => x.id !== j.id);
     s.commitJobs(jobs);
     s.commitShifts(s.shifts.filter(x => x.jobId !== j.id));
-    if (s.settings.activeJobId === j.id) s.commitSettings({ ...s.settings, activeJobId: jobs[0].id });
+    if (s.settings.activeJobId === j.id) set({ activeJobId: jobs[0].id });
   };
   const addJob = () => {
     tap();
-    const color = JOB_COLORS[s.jobs.length % JOB_COLORS.length];
-    s.commitJobs([...s.jobs, { id: uid(), name: `Job ${s.jobs.length + 1}`, rate: 0, breakMin: 0, color }]);
+    s.commitJobs([...s.jobs, newJob(uid(), `Job ${s.jobs.length + 1}`, JOB_COLORS[s.jobs.length % JOB_COLORS.length])]);
   };
   const saveTime = (v: string) => {
     setTime(v);
@@ -512,20 +715,94 @@ function JobsScreen({ s }: { s: Store }) {
     const next = { ...s.settings, hour: +m[1], minute: +m[2] };
     s.commitSettings(next); scheduleMorning(next).catch(() => {});
   };
+  const doBackup = async () => {
+    setMsg('');
+    const how = await saveBackup();
+    if (!how) return;
+    set({ lastBackup: new Date().toISOString() });
+    setMsg(how === 'shared' ? 'Backup saved. Keep the file in Files or send it to yourself.' : 'Backup file downloaded.');
+  };
+  const pick = async () => {
+    setMsg('');
+    const text = await pickBackup();
+    if (!text) return;
+    const r = readBackup(text);
+    if (!r.ok) { setMsg(r.error); return; }
+    setRestore({ text, shifts: r.shifts });
+  };
+  const doRestore = async () => {
+    if (!restore) return;
+    const r = readBackup(restore.text);
+    if (!r.ok) return;
+    await restoreBackup(r.file); await s.reload();
+    setRestore(null); setMsg(`Restored ${r.shifts} shifts.`); cheer();
+  };
+  const rest = nextRest(now);
+  const lastBackup = s.settings.lastBackup;
 
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
       <Text style={styles.monthTitle} accessibilityRole="header">Your jobs</Text>
-      <Text style={styles.sub2}>Each job has its own hourly rate and a break that comes off every day you work it.</Text>
       {s.jobs.map(j => (
         <JobCard key={j.id} job={j} canDelete={s.jobs.length > 1}
           shiftCount={s.shifts.filter(x => x.jobId === j.id).length} onChange={update} onDelete={remove} />
       ))}
-      <Pressable onPress={addJob} style={[styles.addJob]}><Text style={styles.addJobTxt}>+ Add a job</Text></Pressable>
+      <Pressable onPress={addJob} style={styles.addJob}><Text style={styles.addJobTxt}>+ Add a job</Text></Pressable>
+
+      <Section title="Monthly goal">
+        <NumField key={`goal${s.settings.goal}`} label="Goal for the month" value={s.settings.goal} suffix="₪" width={110}
+          onValue={n => set({ goal: Math.max(0, Math.round(n)) })} />
+        <Text style={styles.toggleHint}>Counts pay and tips before tax. Leave it at 0 to hide the goal.</Text>
+      </Section>
+
+      <Section title="After-tax estimate">
+        <NumField label="Credit points" value={s.settings.points} decimal onValue={n => set({ points: n })} />
+        <Toggle label="Discharged soldier: 2 more points" value={s.settings.soldier} onValue={v => set({ soldier: v })}
+          hint={`${monthName(s.settings.soldierFrom)} to ${monthName(s.settings.soldierTo)}: the 36 months after a full mandatory service. They stop counting after ${monthName(s.settings.soldierTo)}.`} />
+        <NumField label="Pension from your pay" value={s.settings.pension} suffix="%" decimal onValue={n => set({ pension: Math.min(10, Math.max(0, n)) })} />
+        <Text style={styles.toggleHint}>Pension usually starts after 6 months at a job. When it shows on your payslip, set it to 6%.</Text>
+      </Section>
+
+      <Section title="Shabbat and holidays">
+        <Text style={styles.toggleHint}>
+          {PLACE}: candle lighting 18 minutes before sunset, Havdalah at nightfall. The phone works the times out with Hebcal,
+          the same calculation hebcal.com uses, so they work offline and never need refreshing.
+        </Text>
+        {rest && (
+          <Text style={styles.restNext}>
+            {rest.start <= now ? `${rest.title} now, until ${dayLabel(rest.end)}` : `Next: ${rest.title}, ${dayLabel(rest.start)} to ${dayLabel(rest.end)}`}
+          </Text>
+        )}
+      </Section>
+
+      {canBackup && (
+        <Section title="Backup">
+          <Text style={styles.toggleHint}>
+            Your hours are saved only on this phone. {lastBackup ? `Last backup: ${new Date(lastBackup).toLocaleDateString('en-GB')}.` : 'No backup yet.'}
+          </Text>
+          <View style={styles.btnRow}>
+            <Pressable onPress={doBackup} style={[styles.smallBtn, { backgroundColor: C.ink, flex: 1 }]}>
+              <Text style={[styles.smallBtnTxt, { color: C.sun }]}>Save backup</Text>
+            </Pressable>
+            <Pressable onPress={pick} style={[styles.smallBtn, { flex: 1 }]}><Text style={styles.smallBtnTxt}>Restore</Text></Pressable>
+          </View>
+          {restore && (
+            <View style={[styles.alert, { backgroundColor: C.lilac }]}>
+              <Text style={styles.alertTxt}>This replaces everything in the app with the backup ({restore.shifts} shifts).</Text>
+              <View style={styles.btnRow}>
+                <Pressable onPress={doRestore} style={[styles.smallBtn, { backgroundColor: C.coral }]}>
+                  <Text style={[styles.smallBtnTxt, { color: C.white }]}>Replace my data</Text>
+                </Pressable>
+                <Pressable onPress={() => setRestore(null)} style={styles.smallBtn}><Text style={styles.smallBtnTxt}>Cancel</Text></Pressable>
+              </View>
+            </View>
+          )}
+          {!!msg && <Text style={styles.okMsg}>{msg}</Text>}
+        </Section>
+      )}
 
       <Text style={styles.label}>Your name</Text>
-      <TextInput value={name} onChangeText={v => { setName(v); s.commitSettings({ ...s.settings, name: v.trim() }); }}
-        style={styles.field} accessibilityLabel="Your name" />
+      <TextInput value={s.settings.name} onChangeText={v => set({ name: v })} style={styles.field} accessibilityLabel="Your name" />
 
       {NATIVE && (
         <>
@@ -545,14 +822,15 @@ function JobsScreen({ s }: { s: Store }) {
 function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
   job: Job; canDelete: boolean; shiftCount: number; onChange: (j: Job) => void; onDelete: (j: Job) => void;
 }) {
-  const [rate, setRate] = useState(job.rate ? String(job.rate) : '');
-  const [brk, setBrk] = useState(job.breakMin ? String(job.breakMin) : '');
   const [confirm, setConfirm] = useState(false);
+  const [more, setMore] = useState(false);
   const cycleColor = () => {
     tap();
     const i = JOB_COLORS.indexOf(job.color);
     onChange({ ...job, color: JOB_COLORS[(i + 1) % JOB_COLORS.length] });
   };
+  const rules = [job.overtime && 'overtime', job.shabbat && 'Shabbat 150%', job.tips && 'tips', !job.payslip && 'no payslip']
+    .filter(Boolean).join(', ');
   return (
     <View style={[styles.jobCard, styles.lift]}>
       <View style={styles.jobCardHead}>
@@ -561,20 +839,43 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
         <TextInput value={job.name} onChangeText={v => onChange({ ...job, name: v })} style={styles.jobName}
           placeholder="Job name" placeholderTextColor={C.soft} accessibilityLabel="Job name" />
       </View>
-      <View style={{ flexDirection: 'row', gap: 12 }}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.fieldLbl}>Hourly rate, ₪</Text>
-          <TextInput value={rate} keyboardType="decimal-pad" placeholder="0" placeholderTextColor={C.soft}
-            onChangeText={v => { setRate(v); onChange({ ...job, rate: parseFloat(v.replace(',', '.')) || 0 }); }}
-            style={styles.fieldSm} accessibilityLabel={`Hourly rate for ${job.name}`} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.fieldLbl}>Daily break, min</Text>
-          <TextInput value={brk} keyboardType="number-pad" placeholder="0" placeholderTextColor={C.soft}
-            onChangeText={v => { setBrk(v); onChange({ ...job, breakMin: Math.min(600, parseInt(v.replace(/\D/g, ''), 10) || 0) }); }}
-            style={styles.fieldSm} accessibilityLabel={`Daily break for ${job.name}`} />
-        </View>
-      </View>
+      <NumField label="Hourly rate" value={job.rate} suffix="₪" decimal onValue={n => onChange({ ...job, rate: Math.max(0, n) })} />
+      <NumField label="Daily break" value={job.breakMin} suffix="min" onValue={n => onChange({ ...job, breakMin: Math.min(600, Math.max(0, Math.round(n))) })} />
+
+      <Pressable onPress={() => { tap(); setMore(!more); }} style={styles.moreRow} accessibilityRole="button" accessibilityState={{ expanded: more }}>
+        <Text style={styles.moreTxt}>{more ? 'Hide pay rules' : 'Pay rules'}</Text>
+        {!more && <Text style={styles.moreSub} numberOfLines={1}>{rules || 'none'}</Text>}
+      </Pressable>
+      {more && (
+        <>
+          <Toggle label="Overtime by law" value={job.overtime} onValue={v => onChange({ ...job, overtime: v })}
+            hint="125% for the first 2 hours past a regular day, 150% after that." />
+          {job.overtime && (
+            <>
+              <NumField label="Regular day" value={job.dayHours} suffix="h" decimal
+                onValue={n => onChange({ ...job, dayHours: n > 0 ? Math.min(12, n) : 8.6 })} />
+              <Text style={styles.fieldLbl}>Short day (one hour less)</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                {[null, 0, 1, 2, 3, 4, 5].map(d => {
+                  const on = job.shortDay === d;
+                  return (
+                    <Pressable key={String(d)} onPress={() => { tap(); onChange({ ...job, shortDay: d }); }}
+                      style={[styles.dayChip, on && { backgroundColor: C.ink }]} accessibilityRole="radio" accessibilityState={{ selected: on }}>
+                      <Text style={[styles.dayChipTxt, on && { color: C.sun }]}>{d === null ? 'None' : WEEKDAYS[d]}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Text style={styles.toggleHint}>In a 5-day week a regular day is 8.6 hours, and one day a week is 7.6.</Text>
+            </>
+          )}
+          <Toggle label="Shabbat and holidays at 150%" value={job.shabbat} onValue={v => onChange({ ...job, shabbat: v })}
+            hint={`From candle lighting to Havdalah in ${PLACE}. Overtime then is 175%, then 200%.`} />
+          <Toggle label="Tips" value={job.tips} onValue={v => onChange({ ...job, tips: v })} hint="Asks for tips when you clock out." />
+          <Toggle label="On a payslip" value={job.payslip} onValue={v => onChange({ ...job, payslip: v })}
+            hint="Turn off for cash pay. Then no tax comes off it in the after-tax estimate." />
+        </>
+      )}
       {canDelete && (
         <Pressable onPress={() => (confirm ? onDelete(job) : setConfirm(true))} hitSlop={8} style={{ marginTop: 12 }}>
           <Text style={styles.del}>
@@ -608,6 +909,22 @@ const styles = StyleSheet.create({
   },
   quoteText: { fontFamily: 'FrankRuhlLibre_500Medium', fontSize: 20, color: C.ink, textAlign: 'right', writingDirection: 'rtl', lineHeight: 30 },
   quoteSrc: { fontFamily: F.regular, fontSize: 13, color: C.soft, textAlign: 'right', writingDirection: 'rtl', marginTop: 2 },
+  alert: { marginTop: 12, backgroundColor: C.white, borderRadius: 22, padding: 14 },
+  alertTitle: { fontFamily: F.black, fontSize: 18, color: C.ink },
+  alertTxt: { fontFamily: F.medium, fontSize: 14, color: C.ink, marginTop: 4, lineHeight: 20 },
+  btnRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  smallBtn: {
+    paddingVertical: 10, paddingHorizontal: 14, borderRadius: 14, borderWidth: 2, borderColor: C.ink,
+    backgroundColor: C.white, alignItems: 'center',
+  },
+  smallBtnTxt: { fontFamily: F.black, fontSize: 15, color: C.ink },
+  shekel: { fontFamily: F.black, fontSize: 22, color: C.ink },
+  tipsInput: {
+    minWidth: 0, backgroundColor: C.lilac, borderRadius: 14, paddingVertical: 9, paddingHorizontal: 12,
+    fontFamily: F.black, fontSize: 20, color: C.ink,
+  },
+  nudge: { marginTop: 12, backgroundColor: 'rgba(255,255,255,0.55)', borderRadius: 18, padding: 12, borderWidth: 2, borderColor: C.ink, borderStyle: 'dashed' },
+  nudgeTxt: { fontFamily: F.bold, fontSize: 14, color: C.ink, lineHeight: 20 },
   chip: {
     flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8, paddingHorizontal: 14,
     borderRadius: 999, borderWidth: 3, borderColor: C.ink, backgroundColor: C.white,
@@ -615,19 +932,17 @@ const styles = StyleSheet.create({
   chipDot: { width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: C.ink },
   chipText: { fontFamily: F.bold, fontSize: 15, color: C.ink },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  bigTop: { fontFamily: F.black, color: C.white },
-  bigTime: { fontFamily: F.bold, color: C.sun, marginTop: 2 },
   row: { flexDirection: 'row', gap: 12, marginBottom: 14 },
   pill: { flex: 1, borderRadius: 26, paddingVertical: 14, paddingHorizontal: 16 },
   pillNum: { fontFamily: F.black, fontSize: 26, color: C.ink },
   pillMoney: { fontFamily: F.black, fontSize: 20, color: '#0E9C77', marginTop: 1 },
   pillSmall: { fontFamily: F.bold, fontSize: 15, color: C.ink, marginTop: 2 },
   pillLbl: { fontFamily: F.medium, fontSize: 13, color: C.ink, marginTop: 2 },
-  toast: {
-    position: 'absolute', top: 4, left: 18, right: 18, backgroundColor: C.white, borderRadius: 20,
-    paddingVertical: 14, paddingHorizontal: 16,
+  bar: {
+    height: 12, borderRadius: 6, backgroundColor: 'rgba(255,255,255,0.6)', borderWidth: 2, borderColor: C.ink,
+    overflow: 'hidden', marginTop: 6,
   },
-  toastText: { fontFamily: F.bold, fontSize: 16, color: C.ink, textAlign: 'center' },
+  barFill: { height: '100%', borderRadius: 4 },
   tabBar: { paddingHorizontal: 14, paddingTop: 10, backgroundColor: C.ink },
   tabTrack: { flexDirection: 'row' },
   tabBlob: { position: 'absolute', top: 0, bottom: 0, left: 0, borderRadius: 22, backgroundColor: C.sun },
@@ -639,6 +954,24 @@ const styles = StyleSheet.create({
   totalCard: { backgroundColor: C.ink, borderRadius: 28, padding: 20, marginTop: 8, marginBottom: 18 },
   totalBig: { fontFamily: F.black, fontSize: 46, color: C.sun },
   totalSmall: { fontFamily: F.medium, fontSize: 14, color: C.lilac, marginTop: 2 },
+  cardRule: { height: 2, backgroundColor: 'rgba(237,231,255,0.2)', marginVertical: 14, borderRadius: 1 },
+  goalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  goalTxt: { fontFamily: F.bold, fontSize: 15, color: C.white, flex: 1 },
+  goalEdit: { fontFamily: F.black, fontSize: 14, color: C.sun, textDecorationLine: 'underline' },
+  goalSub: { fontFamily: F.medium, fontSize: 13, color: C.lilac, marginTop: 6 },
+  netTxt: { fontFamily: F.black, fontSize: 18, color: C.mint, flex: 1 },
+  infoBtn: {
+    width: 26, height: 26, borderRadius: 13, borderWidth: 2, borderColor: C.ink, backgroundColor: C.sun,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  infoTxt: { fontFamily: F.black, fontSize: 15, color: C.ink, marginTop: -1 },
+  breakdown: { marginTop: 10, backgroundColor: C.lilac, borderRadius: 16, padding: 12, gap: 4 },
+  line: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  lineL: { fontFamily: F.bold, fontSize: 14, color: C.ink, flexShrink: 1 },
+  lineM: { fontFamily: F.medium, fontSize: 13, color: C.soft, flex: 1, fontVariant: ['tabular-nums'] },
+  lineR: { fontFamily: F.black, fontSize: 14, color: C.ink, marginLeft: 'auto', fontVariant: ['tabular-nums'] },
+  lineStrong: { fontSize: 16 },
+  note: { fontFamily: F.regular, fontSize: 12.5, color: C.soft, lineHeight: 18, marginTop: 4 },
   jobLine: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
   jobLineName: { flex: 1, fontFamily: F.bold, fontSize: 15, color: C.white },
   jobLineVal: { fontFamily: F.bold, fontSize: 15, color: C.lilac },
@@ -651,9 +984,11 @@ const styles = StyleSheet.create({
   dayNum: { fontFamily: F.bold, fontSize: 15, color: C.ink },
   dayAmt: { fontFamily: F.bold, fontSize: 10, color: C.ink, marginTop: 1 },
   dayDots: { flexDirection: 'row', gap: 2, marginTop: 2 },
-  miniDot: { width: 6, height: 6, borderRadius: 3, borderWidth: 1, borderColor: C.ink },
+  miniDot: { width: 7, height: 7, borderRadius: 4, borderWidth: 1, borderColor: C.ink },
+  legend: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10, paddingHorizontal: 4 },
+  legendTxt: { fontFamily: F.medium, fontSize: 13, color: C.soft },
   scrim: { flex: 1, backgroundColor: 'rgba(43,27,110,0.5)' },
-  sheet: { backgroundColor: C.lilac, borderTopLeftRadius: 34, borderTopRightRadius: 34, maxHeight: '86%', borderTopWidth: 3, borderColor: C.ink },
+  sheet: { backgroundColor: C.lilac, borderTopLeftRadius: 34, borderTopRightRadius: 34, maxHeight: '88%', borderTopWidth: 3, borderColor: C.ink },
   sheetTitle: { fontFamily: F.black, fontSize: 26, color: C.ink },
   sheetTotal: { fontFamily: F.black, fontSize: 32, color: '#0E9C77', marginTop: 4, marginBottom: 6 },
   sheetTotalSub: { fontFamily: F.medium, fontSize: 16, color: C.ink },
@@ -682,22 +1017,32 @@ const styles = StyleSheet.create({
     fontFamily: F.bold, fontSize: 13, color: C.ink, backgroundColor: C.sun, borderRadius: 999,
     paddingVertical: 3, paddingHorizontal: 10, overflow: 'hidden',
   },
-  input: { flex: 1, minWidth: 0, backgroundColor: C.white, borderRadius: 16, padding: 14, fontFamily: F.medium, fontSize: 17, color: C.ink, borderWidth: 2, borderColor: C.ink },
   err: { fontFamily: F.bold, color: C.coral, marginTop: 8 },
-  hint: { fontFamily: F.regular, fontSize: 13, color: C.soft, marginTop: 8 },
+  okMsg: { fontFamily: F.bold, color: '#0E9C77', marginTop: 10, fontSize: 14 },
   btn: { backgroundColor: C.ink, borderRadius: 22, paddingVertical: 16, alignItems: 'center', marginTop: 14 },
   btnTxt: { fontFamily: F.black, fontSize: 18, color: C.sun },
   close: { fontFamily: F.bold, textAlign: 'center', color: C.ink, fontSize: 16 },
   label: { fontFamily: F.black, fontSize: 18, color: C.ink, marginTop: 22, marginBottom: 8 },
+  sectionTitle: { fontFamily: F.black, fontSize: 20, color: C.ink, marginBottom: 6 },
   jobCard: { backgroundColor: C.white, borderRadius: 26, padding: 16, marginTop: 14 },
-  jobCardHead: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
+  jobCardHead: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 6 },
   colorBtn: { width: 30, height: 30, borderRadius: 15, borderWidth: 3, borderColor: C.ink },
   jobName: { flex: 1, minWidth: 0, fontFamily: F.black, fontSize: 24, color: C.ink, paddingVertical: 4 },
-  fieldLbl: { fontFamily: F.bold, fontSize: 13, color: C.soft, marginBottom: 4 },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
+  toggleTxt: { fontFamily: F.bold, fontSize: 15, color: C.ink, flex: 1 },
+  toggleHint: { fontFamily: F.regular, fontSize: 13, color: C.soft, lineHeight: 18, marginTop: 2 },
+  suffix: { fontFamily: F.bold, fontSize: 14, color: C.soft, width: 40 },
+  fieldLbl: { fontFamily: F.bold, fontSize: 13, color: C.soft, marginBottom: 6, marginTop: 4 },
   fieldSm: {
-    backgroundColor: C.lilac, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 12,
-    fontFamily: F.black, fontSize: 22, color: C.ink, minWidth: 0,
+    backgroundColor: C.lilac, borderRadius: 14, paddingVertical: 9, paddingHorizontal: 10,
+    fontFamily: F.black, fontSize: 19, color: C.ink, minWidth: 0,
   },
+  moreRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, marginTop: 2, borderTopWidth: 2, borderColor: C.lilac },
+  moreTxt: { fontFamily: F.black, fontSize: 15, color: C.ink, textDecorationLine: 'underline' },
+  moreSub: { fontFamily: F.medium, fontSize: 13, color: C.soft, flex: 1 },
+  dayChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999, borderWidth: 2, borderColor: C.ink, backgroundColor: C.white },
+  dayChipTxt: { fontFamily: F.bold, fontSize: 13, color: C.ink },
+  restNext: { fontFamily: F.black, fontSize: 15, color: C.ink, marginTop: 10 },
   addJob: {
     marginTop: 16, borderRadius: 22, paddingVertical: 16, alignItems: 'center',
     borderWidth: 3, borderColor: C.ink, borderStyle: 'dashed',

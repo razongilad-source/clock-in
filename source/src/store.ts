@@ -1,25 +1,46 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-export type Job = { id: string; name: string; rate: number; breakMin: number; color: string };
+export type Job = {
+  id: string; name: string; rate: number; breakMin: number; color: string;
+  overtime: boolean;        // pay overtime by Israeli law
+  dayHours: number;         // regular day length, 8.6 in a 5-day week
+  shortDay: number | null;  // weekday (0 = Sunday) that is one hour shorter, or none
+  shabbat: boolean;         // 150% on Shabbat and holidays
+  tips: boolean;            // ask for tips
+  payslip: boolean;         // paid on a payslip, so tax comes off
+};
 export type Shift = { id: string; start: string; end?: string; jobId?: string };
 export type Settings = {
   name: string; activeJobId: string; remind: boolean; hour: number; minute: number;
+  goal: number;             // monthly goal in shekels, 0 for none
+  points: number;           // base tax credit points
+  soldier: boolean;         // discharged soldier points
+  soldierFrom: string;      // first eligible month, YYYY-MM
+  soldierTo: string;        // last eligible month, YYYY-MM
+  pension: number;          // employee pension percent
+  lastBackup: string | null;
 };
-// Per-day break override, key `${day}|${jobId}` -> minutes
-export type DayBreaks = Record<string, number>;
+// Per-day values, key `${day}|${jobId}`
+export type DayMap = Record<string, number>;
+export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap };
 
-export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayBreaks };
-
-const K_SHIFTS = 'shifts.v1';
-const K_SETTINGS = 'settings.v1';
-const K_JOBS = 'jobs.v1';
-const K_BREAKS = 'breaks.v1';
+export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1' };
 
 export const JOB_COLORS = ['#19D3A2', '#FF5C5C', '#4DA3FF', '#FF7AC6', '#FFC933'];
 
 export const defaultSettings: Settings = {
   name: 'Gilad', activeJobId: '', remind: true, hour: 7, minute: 30,
+  goal: 0, points: 2.25, soldier: true, soldierFrom: '2025-07', soldierTo: '2028-06', pension: 0,
+  lastBackup: null,
 };
+
+export const jobDefaults = {
+  overtime: true, dayHours: 8.6, shortDay: null, shabbat: true, tips: false, payslip: true,
+} satisfies Partial<Job>;
+
+export function newJob(id: string, name: string, color: string): Job {
+  return { id, name, rate: 0, breakMin: 0, color, ...jobDefaults };
+}
 
 async function read<T>(key: string, fallback: T): Promise<T> {
   try {
@@ -29,28 +50,32 @@ async function read<T>(key: string, fallback: T): Promise<T> {
 }
 
 export async function loadAll(): Promise<Data> {
-  const rawSettings = await read<Record<string, unknown>>(K_SETTINGS, {});
-  let jobs = await read<Job[]>(K_JOBS, []);
-  let shifts = await read<Shift[]>(K_SHIFTS, []);
-  const breaks = await read<DayBreaks>(K_BREAKS, {});
+  const rawSettings = await read<Record<string, unknown>>(KEYS.settings, {});
+  let jobs = await read<Partial<Job>[]>(KEYS.jobs, []) as Job[];
+  let shifts = await read<Shift[]>(KEYS.shifts, []);
+  const breaks = await read<DayMap>(KEYS.breaks, {});
+  const tips = await read<DayMap>(KEYS.tips, {});
 
-  // Migrate from v1: a single hourly rate in settings becomes the first job.
+  // v1 kept one hourly rate in settings: it becomes the first job.
   if (!jobs.length) {
     const legacyRate = typeof rawSettings.rate === 'number' ? rawSettings.rate : 0;
-    jobs = [{ id: 'job-main', name: 'Main job', rate: legacyRate, breakMin: 0, color: JOB_COLORS[0] }];
-    await AsyncStorage.setItem(K_JOBS, JSON.stringify(jobs));
+    jobs = [{ ...newJob('job-main', 'Main job', JOB_COLORS[0]), rate: legacyRate }];
   }
+  // Fill in fields added in later versions.
+  jobs = jobs.map(j => ({ ...jobDefaults, ...j }));
+  await AsyncStorage.setItem(KEYS.jobs, JSON.stringify(jobs));
   if (shifts.some(s => !s.jobId)) {
     shifts = shifts.map(s => (s.jobId ? s : { ...s, jobId: jobs[0].id }));
-    await AsyncStorage.setItem(K_SHIFTS, JSON.stringify(shifts));
+    await AsyncStorage.setItem(KEYS.shifts, JSON.stringify(shifts));
   }
   const { rate: _drop, ...rest } = rawSettings;
   const settings: Settings = { ...defaultSettings, ...(rest as Partial<Settings>) };
   if (!jobs.find(j => j.id === settings.activeJobId)) settings.activeJobId = jobs[0].id;
-  return { shifts, jobs, settings, breaks };
+  return { shifts, jobs, settings, breaks, tips };
 }
 
-export const saveShifts = (s: Shift[]) => AsyncStorage.setItem(K_SHIFTS, JSON.stringify(s));
-export const saveJobs = (j: Job[]) => AsyncStorage.setItem(K_JOBS, JSON.stringify(j));
-export const saveSettings = (s: Settings) => AsyncStorage.setItem(K_SETTINGS, JSON.stringify(s));
-export const saveBreaks = (b: DayBreaks) => AsyncStorage.setItem(K_BREAKS, JSON.stringify(b));
+export const saveShifts = (s: Shift[]) => AsyncStorage.setItem(KEYS.shifts, JSON.stringify(s));
+export const saveJobs = (j: Job[]) => AsyncStorage.setItem(KEYS.jobs, JSON.stringify(j));
+export const saveSettings = (s: Settings) => AsyncStorage.setItem(KEYS.settings, JSON.stringify(s));
+export const saveBreaks = (b: DayMap) => AsyncStorage.setItem(KEYS.breaks, JSON.stringify(b));
+export const saveTips = (t: DayMap) => AsyncStorage.setItem(KEYS.tips, JSON.stringify(t));
