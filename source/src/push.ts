@@ -1,3 +1,4 @@
+import { tx } from './i18n';
 import { Alert } from './alerts';
 
 // Talks to the Clock In notification server (a Cloudflare Worker on the free plan).
@@ -30,7 +31,7 @@ async function call<T>(path: string, body?: object): Promise<T> {
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
     : undefined);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as { error?: string }).error || `The notification server answered ${res.status}.`);
+  if (!res.ok) throw new Error((data as { error?: string }).error || tx(`The notification server answered ${res.status}.`, `שרת ההתראות ענה ${res.status}.`));
   return data as T;
 }
 
@@ -38,8 +39,8 @@ async function call<T>(path: string, body?: object): Promise<T> {
 export async function enablePush(token: string | null): Promise<string> {
   const perm = await Notification.requestPermission();
   if (perm !== 'granted') throw new Error(perm === 'denied'
-    ? 'Notifications are blocked. Turn them on in iPhone Settings, Notifications, Clock In.'
-    : 'Notifications were not allowed. Tap the button again and choose Allow.');
+    ? tx('Notifications are blocked. Turn them on in iPhone Settings, Notifications, Clock In.', 'ההתראות חסומות. הפעל אותן בהגדרות האייפון, תחת עדכונים, Clock In.')
+    : tx('Notifications were not allowed. Tap the button again and choose Allow.', 'לא אישרת התראות. לחץ שוב על הכפתור ובחר "אפשר".'));
   const reg = await navigator.serviceWorker.register('sw.js');
   await navigator.serviceWorker.ready;
   const { key } = await call<{ key: string }>('/key');

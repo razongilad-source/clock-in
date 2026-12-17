@@ -1,12 +1,14 @@
 import { HebrewCalendar, Location, flags } from '@hebcal/core/dist/esm/index';
+import { isHe, tx } from './i18n';
 
 // Shabbat and holiday times for Tel Aviv, worked out on the phone with Hebcal's own engine
 // (the same calculation as hebcal.com): candle lighting 18 minutes before sunset,
 // Havdalah when the sun is 8.5 degrees below the horizon.
-export const PLACE = 'Tel Aviv';
+export const place = () => tx('Tel Aviv', 'תל אביב');
 const location = Location.lookup('Tel Aviv') as Location;
 
-export type RestWindow = { start: number; end: number; title: string };
+export type RestWindow = { start: number; end: number; title: string; titleHe: string };
+export const restTitle = (w: RestWindow) => (isHe() ? w.titleHe : w.title);
 
 const cache = new Map<string, RestWindow[]>();
 
@@ -36,7 +38,12 @@ function windowsForMonth(t: number): RestWindow[] {
       const chag = events.find(e => (e.getFlags() & flags.CHAG) && e.getDate().greg().toDateString() === endDay);
       const isShabbat = time.getDay() === 6;
       const name = chag ? chag.render('en') : '';
-      out.push({ start: open, end: time.getTime(), title: isShabbat ? (name ? `Shabbat and ${name}` : 'Shabbat') : (name || 'Holiday') });
+      const nameHe = chag ? chag.render('he-x-NoNikud') : '';
+      out.push({
+        start: open, end: time.getTime(),
+        title: isShabbat ? (name ? `Shabbat and ${name}` : 'Shabbat') : (name || 'Holiday'),
+        titleHe: isShabbat ? (nameHe ? `שבת ו${nameHe}` : 'שבת') : (nameHe || 'חג'),
+      });
       open = null;
     }
   }
@@ -63,7 +70,8 @@ export function nextRest(now = Date.now()): RestWindow | null {
 // Paid holidays for hourly workers (Jewish workers, Israel): Rosh Hashana (2 days), Yom Kippur, Sukkot I,
 // Shmini Atzeret, Pesach I, Pesach VII, Shavuot and Yom HaAtzma'ut. Hebcal marks all but the last as CHAG.
 
-export type Holiday = { date: string; name: string; base: string; paid: boolean };
+export type Holiday = { date: string; name: string; he: string; base: string; paid: boolean };
+export const holName = (h: { name: string; he: string }) => (isHe() ? h.he : h.name);
 
 const SHOW = new Set([
   'Rosh Hashana', 'Yom Kippur', 'Sukkot', 'Shmini Atzeret', 'Pesach', 'Shavuot', 'Chanukah', 'Purim', 'Tu BiShvat',
@@ -90,7 +98,7 @@ export function holidaysInMonth(y: number, m: number): Holiday[] {
     if (!SHOW.has(base)) continue;
     const date = key(ev.getDate().greg());
     if (out.some(h => h.date === date && h.base === base)) continue;
-    out.push({ date, name, base, paid: !!(f & flags.CHAG) || base === "Yom HaAtzma'ut" });
+    out.push({ date, name, he: ev.render('he-x-NoNikud'), base, paid: !!(f & flags.CHAG) || base === "Yom HaAtzma'ut" });
   }
   holCache.set(k, out);
   return out;

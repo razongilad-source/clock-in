@@ -10,7 +10,8 @@ export type Celebration =
   | { kind: 'thousand'; k: number }
   | { kind: 'goal'; pay: number; goal: number; month: string; daysLeft: number };
 
-import { LINES } from './lines';
+import { lineFor } from './lines';
+import { isHe, nDays, tx } from './i18n';
 
 const money = (n: number) => `₪${Math.round(n).toLocaleString('en-US')}`;
 
@@ -68,12 +69,14 @@ export function Celebrate({ c, hidden, onClose, onRaiseGoal }: { c: Celebration;
   }, [pop, reduced]);
 
   const amount = goal ? money(c.pay) : `₪${c.k},000`;
-  const big = hidden ? (goal ? 'Goal!' : 'Nice!') : goal ? amount : `₪${c.k}K`;
+  const big = hidden ? (goal ? tx('Goal!', 'יעד!') : tx('Nice!', 'יפה!')) : goal ? amount : `₪${c.k}K`;
   const size = big.length <= 4 ? 72 : big.length <= 6 ? 58 : 48; // the web can't shrink text to fit
-  const title = goal ? 'Monthly goal reached!' : hidden ? 'A new milestone this month' : `${amount} this month`;
+  const title = goal ? tx('Monthly goal reached!', 'הגעת ליעד החודשי!') : hidden ? tx('A new milestone this month', 'אבן דרך חדשה החודש') : tx(`${amount} this month`, `${amount} החודש`);
   const line = goal
-    ? `You ${hidden ? 'reached the goal you set' : `set ${money(c.goal)}`} for ${c.month}${hidden ? '' : ' and you made it'}${c.daysLeft > 0 ? `, with ${c.daysLeft} ${c.daysLeft === 1 ? 'day' : 'days'} to spare` : ', right on time'}.`
-    : c.k <= LINES.length ? LINES[c.k - 1] : 'Another thousand earned.';
+    ? (isHe()
+      ? `${hidden ? 'הגעת ליעד שהצבת' : `הצבת ${money(c.goal)}`} ל${c.month}${hidden ? '' : ' ועמדת בזה'}${c.daysLeft > 0 ? `, ונשארו עוד ${nDays(c.daysLeft)}` : ', בדיוק בזמן'}.`
+      : `You ${hidden ? 'reached the goal you set' : `set ${money(c.goal)}`} for ${c.month}${hidden ? '' : ' and you made it'}${c.daysLeft > 0 ? `, with ${c.daysLeft} ${c.daysLeft === 1 ? 'day' : 'days'} to spare` : ', right on time'}.`)
+    : lineFor(c.k);
 
   return (
     <Modal transparent animationType="fade" onRequestClose={onClose}>
@@ -86,7 +89,7 @@ export function Celebrate({ c, hidden, onClose, onRaiseGoal }: { c: Celebration;
           }]}>
           {goal && (
             <View style={styles.badge}>
-              <Text style={styles.badgeTxt}>Woohoo!</Text>
+              <Text style={styles.badgeTxt}>{tx('Woohoo!', 'יש!')}</Text>
             </View>
           )}
           <Text style={[styles.amount, { fontSize: size, lineHeight: size + 8 }, goal ? { color: C.ink } : { color: C.sun }]} numberOfLines={1}>
@@ -96,11 +99,11 @@ export function Celebrate({ c, hidden, onClose, onRaiseGoal }: { c: Celebration;
           <Text style={[styles.line, goal ? { color: C.ink } : { color: C.lilac }]}>{line}</Text>
           <Pressable onPress={onClose} style={[styles.btn, goal ? { backgroundColor: C.ink } : { backgroundColor: C.sun }]}
             accessibilityRole="button">
-            <Text style={[styles.btnTxt, goal ? { color: C.sun } : { color: C.ink }]}>{goal ? 'Amazing' : 'Nice'}</Text>
+            <Text style={[styles.btnTxt, goal ? { color: C.sun } : { color: C.ink }]}>{goal ? tx('Amazing', 'מדהים') : tx('Nice', 'יופי')}</Text>
           </Pressable>
           {goal && (
             <Pressable onPress={onRaiseGoal} style={{ padding: 10 }} accessibilityRole="button">
-              <Text style={styles.link}>Set a bigger goal</Text>
+              <Text style={styles.link}>{tx('Set a bigger goal', 'הצב יעד גדול יותר')}</Text>
             </Pressable>
           )}
         </Animated.View>

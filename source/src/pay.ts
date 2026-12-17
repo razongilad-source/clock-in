@@ -1,5 +1,6 @@
 import { DayMap, Job, OffKind, OffMap, Shift } from './store';
-import { RestWindow, holidaysInMonth, restWindows } from './shabbat';
+import { RestWindow, holName, holidaysInMonth, restWindows } from './shabbat';
+import { tx } from './i18n';
 import { dayKeyOf, shiftDay, shiftMs } from './time';
 
 // Pay by the Hours of Work and Rest Law:
@@ -10,13 +11,14 @@ import { dayKeyOf, shiftDay, shiftMs } from './time';
 // The unpaid break comes off the start of the day. Weekly overtime (over 42h) is not counted.
 
 export type PartKey = 'reg' | 'ot125' | 'ot150' | 'rest' | 'rest175' | 'rest200';
+const part = (key: PartKey, en: string, he: string, mult: number) => ({ key, mult, get label() { return tx(en, he); } });
 export const PARTS: { key: PartKey; label: string; mult: number }[] = [
-  { key: 'reg', label: 'Regular', mult: 1 },
-  { key: 'ot125', label: 'Overtime', mult: 1.25 },
-  { key: 'ot150', label: 'Overtime', mult: 1.5 },
-  { key: 'rest', label: 'Shabbat', mult: 1.5 },
-  { key: 'rest175', label: 'Shabbat overtime', mult: 1.75 },
-  { key: 'rest200', label: 'Shabbat overtime', mult: 2 },
+  part('reg', 'Regular', 'רגיל', 1),
+  part('ot125', 'Overtime', 'שעות נוספות', 1.25),
+  part('ot150', 'Overtime', 'שעות נוספות', 1.5),
+  part('rest', 'Shabbat', 'שבת', 1.5),
+  part('rest175', 'Shabbat overtime', 'נוספות בשבת', 1.75),
+  part('rest200', 'Shabbat overtime', 'נוספות בשבת', 2),
 ];
 
 export type JobDay = {
@@ -123,12 +125,12 @@ export type HolidayCheck = { ok: boolean; reason: string; amount: number; hours:
 // (The law also needs the day before and after worked, or off with the employer's OK. The app can't know that.)
 export function holidayCheck(c: Ctx, job: Job, day: string): HolidayCheck {
   const no = (reason: string): HolidayCheck => ({ ok: false, reason, amount: 0, hours: 0 });
-  if (!job.holidayPay) return no('Holiday pay is off for this job.');
+  if (!job.holidayPay) return no(tx('Holiday pay is off for this job.', 'דמי חגים כבויים בעבודה הזאת.'));
   const wd = weekday(day);
-  if (!job.workDays.includes(wd)) return no(wd === 6 ? 'It falls on Shabbat, so there is no holiday pay.' : 'It falls on a day you don\'t usually work there.');
-  if (job.startDate && addMonths(job.startDate, 3) > day) return no('You need 3 months at the job first.');
+  if (!job.workDays.includes(wd)) return no(wd === 6 ? tx('It falls on Shabbat, so there is no holiday pay.', 'החג נופל בשבת, ולכן אין דמי חגים.') : tx('It falls on a day you don\'t usually work there.', 'החג נופל ביום שבו אתה לא עובד שם בדרך כלל.'));
+  if (job.startDate && addMonths(job.startDate, 3) > day) return no(tx('You need 3 months at the job first.', 'צריך קודם 3 חודשי עבודה במקום.'));
   const hours = averageDayHours(c, job, day);
-  if (!hours) return no('There are no shifts in the 3 months before it to work out an average day.');
+  if (!hours) return no(tx('There are no shifts in the 3 months before it to work out an average day.', 'אין משמרות ב-3 החודשים שלפני החג, אז אי אפשר לחשב יום ממוצע.'));
   return { ok: true, reason: '', amount: hours * job.rate, hours };
 }
 
@@ -173,7 +175,7 @@ export function dayDetail(c: Ctx, day: string, now = Date.now()) {
     const tips = job.tips ? c.tips[dayKeyOf(day, job.id)] ?? 0 : 0;
     // A paid holiday you didn't work at this job earns holiday pay. If you did work, Shabbat-and-holiday rates apply instead.
     const hc = hol && !list.length ? holidayCheck(c, job, day) : null;
-    const extra = hc?.ok ? { holiday: hc.amount, name: hol!.name, hours: hc.hours } : undefined;
+    const extra = hc?.ok ? { holiday: hc.amount, name: holName(hol!), hours: hc.hours } : undefined;
     // A day off counts only when nothing else covers it: no shifts, and no holiday pay.
     const kind = c.off?.[dayKeyOf(day, job.id)];
     const off = kind && !list.length && !extra ? offDay(c, job, day, kind) : undefined;

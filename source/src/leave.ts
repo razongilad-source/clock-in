@@ -1,6 +1,7 @@
 import { Job } from './store';
 import { Ctx } from './pay';
 import { shiftDay } from './time';
+import { isHe } from './i18n';
 
 // Vacation and sick days left at a job, worked out from the hours in the app.
 // Vacation (Annual Leave Law): the yearly days, earned in full with 200 workdays a year,
@@ -73,7 +74,8 @@ export function balanceFor(c: Ctx, job: Job, now = Date.now()): Balance {
 }
 
 const one = (n: number) => { const v = Math.round(n * 10) / 10; return Number.isInteger(v) ? String(v) : v.toFixed(1); };
-export const days = (n: number) => `${one(n)} ${one(n) === '1' ? 'day' : 'days'}`;
+export const days = (n: number) => (isHe() ? (one(n) === '1' ? 'יום אחד' : `${one(n)} ימים`) : `${one(n)} ${one(n) === '1' ? 'day' : 'days'}`);
 // "5.2 vacation days and 7.3 sick days"
-export const leftText = (vac: number, sick: number) =>
-  `${one(vac)} vacation ${one(vac) === '1' ? 'day' : 'days'} and ${one(sick)} sick ${one(sick) === '1' ? 'day' : 'days'}`;
+export const leftText = (vac: number, sick: number) => (isHe()
+  ? `${one(vac)} ימי חופשה ו-${one(sick)} ימי מחלה`
+  : `${one(vac)} vacation ${one(vac) === '1' ? 'day' : 'days'} and ${one(sick)} sick ${one(sick) === '1' ? 'day' : 'days'}`);

@@ -2,8 +2,9 @@ import { Data } from './store';
 import { PARTS, monthSummary } from './pay';
 import { netEstimate } from './tax';
 import { balanceFor, days as dayCount, leftText } from './leave';
-import { holidaysInMonth } from './shabbat';
-import { WEEKDAYS, fmtDuration, hhmm, money } from './time';
+import { holName, holidaysInMonth } from './shabbat';
+import { fmtDuration, hhmm, money } from './time';
+import { dayShort, isHe, monthName, monthShort, nDays, tx } from './i18n';
 
 // The month as a PDF: each A4 page is drawn on a canvas, so Hebrew names and notes come out right,
 // then the pages go into a small PDF as images. Web only.
@@ -11,7 +12,6 @@ import { WEEKDAYS, fmtDuration, hhmm, money } from './time';
 const W = 1240, H = 1754;            // A4 at 150 dpi
 const M = 84;                        // page margin
 const INK = '#2B1B6E', SUN = '#FFC933', SOFT = '#6F63A8', LILAC = '#EDE7FF', MINT = '#19D3A2', CORAL = '#FF5C5C';
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const F = { reg: 'Rubik_400Regular', med: 'Rubik_500Medium', bold: 'Rubik_700Bold', black: 'Rubik_900Black' };
 
 type Row = { date: string; job: string; color: string; times: string; brk: string; worked: string; pay: string; note: string; tint?: string };
@@ -50,20 +50,20 @@ export async function monthReport(d: Data, y: number, m: number, now = Date.now(
   for (const day of Object.keys(sum.perDay).sort()) {
     const det = sum.perDay[day];
     const [yy, mm, dd] = day.split('-').map(Number);
-    const wd = WEEKDAYS[new Date(yy, mm - 1, dd).getDay()];
+    const wd = dayShort(new Date(yy, mm - 1, dd).getDay());
     for (const r of det.rows) {
-      let times = r.shifts.map(s => `${hhmm(s.start)}–${s.end ? hhmm(s.end) : 'now'}`).join(', ');
+      let times = r.shifts.map(s => `${hhmm(s.start)}–${s.end ? hhmm(s.end) : tx('now', 'עכשיו')}`).join(', ');
       let tint: string | undefined;
-      if (r.off === 'vacation') { times = 'Vacation day'; tint = MINT; }
-      else if (r.off === 'sick') { times = `Sick day ${r.sickDay}${r.offFrac === 0 ? ', unpaid' : r.offFrac === 0.5 ? ', half pay' : ''}`; tint = CORAL; }
-      else if (r.holiday > 0 && !r.shifts.length) { times = `Holiday pay: ${r.holidayName}`; tint = SUN; }
-      else if (!r.shifts.length && r.tips) times = 'Tips';
+      if (r.off === 'vacation') { times = tx('Vacation day', 'יום חופשה'); tint = MINT; }
+      else if (r.off === 'sick') { times = `${tx('Sick day', 'יום מחלה')} ${r.sickDay}${r.offFrac === 0 ? tx(', unpaid', ', ללא תשלום') : r.offFrac === 0.5 ? tx(', half pay', ', חצי תשלום') : ''}`; tint = CORAL; }
+      else if (r.holiday > 0 && !r.shifts.length) { times = `${tx('Holiday pay', 'דמי חג')}: ${r.holidayName}`; tint = SUN; }
+      else if (!r.shifts.length && r.tips) times = tx('Tips', 'טיפים');
       const hol = hols.find(h => h.date === day);
       const notes = r.shifts.map(s => s.note?.trim()).filter(Boolean) as string[];
-      if (hol && r.shifts.length) notes.unshift(hol.name);
+      if (hol && r.shifts.length) notes.unshift(holName(hol));
       rows.push({
         date: `${wd} ${dd}`, job: r.job.name, color: r.job.color, times,
-        brk: r.shifts.length && r.breakMin ? `${r.breakMin}m` : '',
+        brk: r.shifts.length && r.breakMin ? tx(`${r.breakMin}m`, `${r.breakMin} ד׳`) : '',
         worked: r.netMs ? fmtDuration(r.netMs) : '',
         pay: r.job.rate > 0 || r.tips ? money(r.pay) : '', note: notes.join('  /  '), tint,
       });
@@ -82,32 +82,42 @@ export async function monthReport(d: Data, y: number, m: number, now = Date.now(
     pages.push(c);
     y0 = M;
   };
+  // Positions are written for left to right; in Hebrew the whole page is mirrored.
+  const rtl = isHe();
+  const X = (x: number) => (rtl ? W - x : x);
   const text = (t: string, x: number, y: number, font: string, size: number, color = INK, align: CanvasTextAlign = 'left') => {
-    ctx.font = `${size}px ${font}`; ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(t, x, y);
+    ctx.font = `${size}px ${font}`; ctx.fillStyle = color; ctx.direction = rtl ? 'rtl' : 'ltr';
+    ctx.textAlign = rtl ? (align === 'left' ? 'right' : align === 'right' ? 'left' : align) : align;
+    ctx.fillText(t, X(x), y);
   };
   const round = (x: number, y: number, w: number, h: number, r: number, fill: string, stroke?: string) => {
-    ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fillStyle = fill; ctx.fill();
+    ctx.beginPath(); ctx.roundRect(rtl ? W - x - w : x, y, w, h, r); ctx.fillStyle = fill; ctx.fill();
     if (stroke) { ctx.lineWidth = 4; ctx.strokeStyle = stroke; ctx.stroke(); }
   };
+  const dot = (x: number, y: number, r: number, fill: string, stroke?: boolean) => {
+    ctx.beginPath(); ctx.arc(X(x), y, r, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill();
+    if (stroke) { ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke(); }
+  };
+  const bar = (x: number, y: number, w: number, h: number, fill: string) => { ctx.fillStyle = fill; ctx.fillRect(rtl ? W - x - w : x, y, w, h); };
 
   newPage();
   // Header
   round(M, y0, W - 2 * M, 200, 36, INK);
   text('CLOCK IN', M + 40, y0 + 62, F.black, 26, SUN);
-  text(`${MONTHS[m]} ${y}`, M + 40, y0 + 140, F.black, 68, '#FFFFFF');
+  text(`${monthName(m)} ${y}`, M + 40, y0 + 140, F.black, 68, '#FFFFFF');
   text(d.settings.name || '', W - M - 40, y0 + 62, F.bold, 28, LILAC, 'right');
   const made = new Date(now);
-  text(`Made ${made.getDate()} ${MONTHS[made.getMonth()].slice(0, 3)} ${made.getFullYear()}`, W - M - 40, y0 + 140, F.med, 24, LILAC, 'right');
+  text(`${tx('Made', 'הופק ב-')}${rtl ? '' : ' '}${made.getDate()} ${monthShort(made.getMonth())} ${made.getFullYear()}`, W - M - 40, y0 + 140, F.med, 24, LILAC, 'right');
   y0 += 240;
 
   // Totals
   round(M, y0, W - 2 * M, 150, 30, SUN, INK);
-  text('Pay before tax', M + 36, y0 + 52, F.bold, 26);
+  text(tx('Pay before tax', 'שכר לפני מס'), M + 36, y0 + 52, F.bold, 26);
   text(money(sum.pay), M + 36, y0 + 118, F.black, 60);
-  text('After-tax estimate', W / 2 + 10, y0 + 52, F.bold, 26);
+  text(tx('After-tax estimate', 'הערכה אחרי מס'), W / 2 + 10, y0 + 52, F.bold, 26);
   text(money(net.net), W / 2 + 10, y0 + 118, F.black, 60);
   y0 += 186;
-  text(`${fmtDuration(sum.netMs)} worked over ${sum.days} ${sum.days === 1 ? 'day' : 'days'}`, M, y0, F.med, 26, SOFT);
+  text(tx(`${fmtDuration(sum.netMs)} worked over ${nDays(sum.days)}`, `${fmtDuration(sum.netMs)} עבודה ב-${nDays(sum.days)}`), M, y0, F.med, 26, SOFT);
   y0 += 44;
 
   // Per job
@@ -123,24 +133,24 @@ export async function monthReport(d: Data, y: number, m: number, now = Date.now(
       const ms = p.parts[part.key];
       if (ms > 0) items.push([`${part.label} ${Math.round(part.mult * 100)}%`, fmtDuration(ms), money((ms / 3600000) * part.mult * p.job.rate)]);
     }
-    if (p.travel) items.push(['Travel', '', money(p.travel)]);
-    if (p.holiday) items.push(['Holiday pay', '', money(p.holiday)]);
-    if (p.vacDays) items.push(['Vacation', dayCount(p.vacDays), money(offPay(p.job.id, 'vacation'))]);
-    if (p.sickDays) items.push(['Sick days', dayCount(p.sickDays), money(offPay(p.job.id, 'sick'))]);
-    if (p.tips) items.push(['Tips', '', money(p.tips)]);
+    if (p.travel) items.push([tx('Travel', 'נסיעות'), '', money(p.travel)]);
+    if (p.holiday) items.push([tx('Holiday pay', 'דמי חגים'), '', money(p.holiday)]);
+    if (p.vacDays) items.push([tx('Vacation', 'חופשה'), dayCount(p.vacDays), money(offPay(p.job.id, 'vacation'))]);
+    if (p.sickDays) items.push([tx('Sick days', 'ימי מחלה'), dayCount(p.sickDays), money(offPay(p.job.id, 'sick'))]);
+    if (p.tips) items.push([tx('Tips', 'טיפים'), '', money(p.tips)]);
     const slip = d.payslips[`${ymKey}|${p.job.id}`];
     const h = 64 + items.length * 38 + 46 + (slip?.gross ? 46 : 0);
     round(M, y0, W - 2 * M, h, 26, LILAC);
-    ctx.beginPath(); ctx.arc(M + 42, y0 + 40, 11, 0, Math.PI * 2); ctx.fillStyle = p.job.color; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke();
+    dot(M + 42, y0 + 40, 11, p.job.color, true);
     text(fit(ctx, p.job.name, 560), M + 66, y0 + 50, F.black, 32);
-    text(`${p.job.rate ? `₪${p.job.rate} an hour` : ''}${p.job.payslip ? '' : `${p.job.rate ? ', ' : ''}not on a payslip`}`, W - M - 30, y0 + 50, F.med, 23, SOFT, 'right');
+    text(`${p.job.rate ? tx(`₪${p.job.rate} an hour`, `₪${p.job.rate} לשעה`) : ''}${p.job.payslip ? '' : `${p.job.rate ? ', ' : ''}${tx('not on a payslip', 'לא בתלוש')}`}`, W - M - 30, y0 + 50, F.med, 23, SOFT, 'right');
     y0 += 100;
     for (const it of items) line(...it);
-    line('Total', fmtDuration(p.netMs), money(p.wage + p.tips + p.travel + p.holiday + p.off), true);
+    line(tx('Total', 'סה״כ'), fmtDuration(p.netMs), money(p.wage + p.tips + p.travel + p.holiday + p.off), true);
     if (slip?.gross) {
       const appGross = p.wage + p.travel + p.holiday + p.off;
       const diff = slip.gross - appGross;
-      text(`Payslip gross ${money(slip.gross)}: ${Math.abs(diff) < 30 ? 'matches the hours' : diff < 0 ? `${money(-diff)} less than the hours` : `${money(diff)} more than the hours`}`,
+      text(`${tx('Payslip gross', 'ברוטו בתלוש')} ${money(slip.gross)}: ${Math.abs(diff) < 30 ? tx('matches the hours', 'תואם לשעות') : diff < 0 ? tx(`${money(-diff)} less than the hours`, `${money(-diff)} פחות מהשעות`) : tx(`${money(diff)} more than the hours`, `${money(diff)} יותר מהשעות`)}`,
         M + 30, y0 + 4, F.bold, 24, Math.abs(diff) < 30 ? '#0E9C77' : diff < 0 ? CORAL : INK);
       y0 += 46;
     }
@@ -150,7 +160,7 @@ export async function monthReport(d: Data, y: number, m: number, now = Date.now(
   // Vacation and sick days left
   const bal = d.jobs.filter(j => j.payslip && j.rate > 0).map(j => balanceFor(d, j, Math.min(now, new Date(y, m + 1, 0, 23, 59).getTime()))).filter(b => b.from !== 'none');
   for (const b of bal) {
-    text(`${b.job.name}: ${leftText(b.vacation, b.sick)} left${b.from === 'payslip' ? '' : ' (estimate)'}`, M, y0 + 6, F.med, 24, SOFT);
+    text(`${b.job.name}: ${tx(`${leftText(b.vacation, b.sick)} left`, `נשארו ${leftText(b.vacation, b.sick)}`)}${b.from === 'payslip' ? '' : tx(' (estimate)', ' (הערכה)')}`, M, y0 + 6, F.med, 24, SOFT);
     y0 += 40;
   }
   y0 += 20;
@@ -159,28 +169,28 @@ export async function monthReport(d: Data, y: number, m: number, now = Date.now(
   const cols = { date: M + 16, job: M + 140, times: M + 380, brk: M + 760, worked: M + 860, pay: W - M - 16 };
   const head = () => {
     round(M, y0, W - 2 * M, 54, 16, INK);
-    for (const [k, label] of [['date', 'Day'], ['job', 'Job'], ['times', 'In and out'], ['brk', 'Break'], ['worked', 'Worked']] as const) {
+    for (const [k, label] of [['date', tx('Day', 'יום')], ['job', tx('Job', 'עבודה')], ['times', tx('In and out', 'כניסה ויציאה')], ['brk', tx('Break', 'הפסקה')], ['worked', tx('Worked', 'עבדת')]] as const) {
       text(label, cols[k], y0 + 36, F.bold, 22, SUN);
     }
-    text('Pay', cols.pay, y0 + 36, F.bold, 22, SUN, 'right');
+    text(tx('Pay', 'שכר'), cols.pay, y0 + 36, F.bold, 22, SUN, 'right');
     y0 += 70;
   };
   const footer = () => {
-    text('From your own clock-ins in Clock In. An estimate: your payslip has the final numbers.', M, H - 60, F.reg, 20, SOFT);
+    text(tx('From your own clock-ins in Clock In. An estimate: your payslip has the final numbers.', 'לפי הכניסות והיציאות שרשמת ב-Clock In. זו הערכה: המספרים הסופיים בתלוש.'), M, H - 60, F.reg, 20, SOFT);
   };
-  text('Day by day', M, y0 + 10, F.black, 34);
+  text(tx('Day by day', 'יום אחר יום'), M, y0 + 10, F.black, 34);
   y0 += 34;
   head();
-  if (!rows.length) { text('No hours this month.', M + 16, y0 + 10, F.med, 24, SOFT); y0 += 40; }
+  if (!rows.length) { text(tx('No hours this month.', 'אין שעות החודש.'), M + 16, y0 + 10, F.med, 24, SOFT); y0 += 40; }
   rows.forEach((r, i) => {
     ctx.font = `20px ${F.reg}`;
     const noteLines = r.note ? wrap(ctx, r.note, W - 2 * M - 260).slice(0, 3) : [];
     const h = 46 + noteLines.length * 28;
     if (y0 + h > H - 110) { footer(); newPage(); head(); }
     if (i % 2 === 0) round(M, y0 - 8, W - 2 * M, h, 12, '#F7F4FF');
-    if (r.tint) { ctx.fillStyle = r.tint; ctx.fillRect(M, y0 - 8, 8, h); }
+    if (r.tint) bar(M, y0 - 8, 8, h, r.tint);
     text(r.date, cols.date, y0 + 24, F.bold, 23);
-    ctx.beginPath(); ctx.arc(cols.job + 8, y0 + 16, 8, 0, Math.PI * 2); ctx.fillStyle = r.color; ctx.fill();
+    dot(cols.job + 8, y0 + 16, 8, r.color);
     ctx.font = `23px ${F.med}`;
     text(fit(ctx, r.job, 200), cols.job + 24, y0 + 24, F.med, 23);
     ctx.font = `23px ${F.med}`;
@@ -194,7 +204,7 @@ export async function monthReport(d: Data, y: number, m: number, now = Date.now(
   footer();
   pages.forEach((c, i) => {
     ctx = c.getContext('2d')!;
-    text(`Page ${i + 1} of ${pages.length}`, W - M, H - 60, F.med, 20, SOFT, 'right');
+    text(tx(`Page ${i + 1} of ${pages.length}`, `עמוד ${i + 1} מתוך ${pages.length}`), W - M, H - 60, F.med, 20, SOFT, 'right');
   });
 
   const jpegs = await Promise.all(pages.map(c => new Promise<Uint8Array>((res, rej) => c.toBlob(b => (b ? b.arrayBuffer().then(a => res(new Uint8Array(a)), rej) : rej(new Error('Could not draw the page'))), 'image/jpeg', 0.9))));
@@ -237,5 +247,5 @@ function pdf(jpegs: Uint8Array[]) {
 // the iPhone only opens the share sheet straight after a tap.
 export async function makeMonthReport(d: Data, y: number, m: number) {
   if (typeof document !== 'undefined' && document.fonts) await document.fonts.ready;
-  return { blob: await monthReport(d, y, m), name: `Clock In ${MONTHS[m]} ${y}.pdf` };
+  return { blob: await monthReport(d, y, m), name: `Clock In ${monthName(m)} ${y}.pdf` };
 }

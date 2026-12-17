@@ -1,13 +1,13 @@
 import { Data } from './store';
 import { dayDetail, monthSummary } from './pay';
 import { hhmm, money, pad, shiftDay } from './time';
-import { LINES } from './lines';
+import { lineFor } from './lines';
+import { monthName, tx } from './i18n';
 
 // What the notification server should send while a shift is open, and when.
 // Pay only grows while you work, so the minute you pass each thousand (or your goal) can be found ahead of time.
 export type Alert = { id: string; at: number; title: string; body: string; tag: string };
 
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const H = 3600000;
 export const FORGOT_AFTER = 12 * H;
 const LOOK_AHEAD = 16 * H; // stop predicting 16 hours after clocking in
@@ -19,13 +19,13 @@ export function upcomingAlerts(d: Data, now: number): Alert[] {
   const start = new Date(open.start).getTime();
   const out: Alert[] = [];
   const hide = d.settings.privacy; // lock screen text without amounts or job names
-  const jobName = hide ? `Work ${Math.max(0, d.jobs.findIndex(j => j.id === open.jobId)) + 1}` : job?.name ?? 'work';
+  const jobName = hide ? `${tx('Work', 'עבודה')} ${Math.max(0, d.jobs.findIndex(j => j.id === open.jobId)) + 1}` : job?.name ?? tx('work', 'העבודה');
 
   const forgotAt = start + FORGOT_AFTER;
   if (forgotAt > now) {
     out.push({
-      id: 'forgot', at: forgotAt, tag: 'forgot', title: `Still at ${jobName}?`,
-      body: `You clocked in at ${hhmm(start)}, 12 hours ago. Open Clock In to set the time you left.`,
+      id: 'forgot', at: forgotAt, tag: 'forgot', title: tx(`Still at ${jobName}?`, `עדיין ב${jobName}?`),
+      body: tx(`You clocked in at ${hhmm(start)}, 12 hours ago. Open Clock In to set the time you left.`, `נכנסת ב-${hhmm(start)}, לפני 12 שעות. פתח את Clock In כדי לרשום מתי יצאת.`),
     });
   }
 
@@ -52,16 +52,17 @@ export function upcomingAlerts(d: Data, now: number): Alert[] {
     if (goal > 0 && !goalDone && payNow < goal && payEnd >= goal) {
       goalAt = firstAt(goal);
       out.push({
-        id: 'goal', at: goalAt, tag: 'goal', title: 'Monthly goal reached! 🏆',
-        body: hide ? `You just reached your goal for ${MONTHS[m]}. Amazing.` : `You just passed your ${money(goal)} goal for ${MONTHS[m]}. Amazing.`,
+        id: 'goal', at: goalAt, tag: 'goal', title: tx('Monthly goal reached! 🏆', 'הגעת ליעד החודשי! 🏆'),
+        body: hide ? tx(`You just reached your goal for ${monthName(m)}. Amazing.`, `הרגע הגעת ליעד של ${monthName(m)}. מדהים.`)
+          : tx(`You just passed your ${money(goal)} goal for ${monthName(m)}. Amazing.`, `הרגע עברת את היעד של ${money(goal)} ל${monthName(m)}. מדהים.`),
       });
     }
     for (let k = Math.max(Math.floor(payNow / 1000), rec?.k ?? 0) + 1; k * 1000 <= payEnd && out.length < 12; k++) {
       const at = firstAt(k * 1000);
       if (goalAt !== null && Math.abs(at - goalAt) < 60000) continue; // the goal message covers it
       out.push(hide
-        ? { id: `k${k}`, at, tag: `k${k}`, title: 'New milestone this month 🎉', body: 'Open Clock In to see it.' }
-        : { id: `k${k}`, at, tag: `k${k}`, title: `₪${k},000 this month 🎉`, body: LINES[k - 1] ?? 'Another thousand earned.' });
+        ? { id: `k${k}`, at, tag: `k${k}`, title: tx('New milestone this month 🎉', 'אבן דרך חדשה החודש 🎉'), body: tx('Open Clock In to see it.', 'פתח את Clock In כדי לראות.') }
+        : { id: `k${k}`, at, tag: `k${k}`, title: tx(`₪${k},000 this month 🎉`, `₪${k},000 החודש 🎉`), body: lineFor(k) });
     }
   }
   return out.filter(a => a.at > now).sort((a, b) => a.at - b.at);

@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { KEYS } from './store';
+import { tx } from './i18n';
 
 // Backup is one JSON file holding every saved key. Web only: the app runs from the Home Screen.
 export const canBackup = typeof document !== 'undefined';
@@ -57,11 +58,11 @@ export function pickBackup(): Promise<string | null> {
 export function readBackup(text: string): { ok: true; file: BackupFile; shifts: number } | { ok: false; error: string } {
   try {
     const file = JSON.parse(text) as BackupFile;
-    if (file?.app !== 'clock-in' || typeof file.data !== 'object') return { ok: false, error: "That file isn't a Clock In backup." };
+    if (file?.app !== 'clock-in' || typeof file.data !== 'object') return { ok: false, error: tx("That file isn't a Clock In backup.", 'הקובץ הזה הוא לא גיבוי של Clock In.') };
     const shifts = JSON.parse(file.data[KEYS.shifts] ?? '[]');
     return { ok: true, file, shifts: Array.isArray(shifts) ? shifts.length : 0 };
   } catch {
-    return { ok: false, error: "That file couldn't be read. Pick the .json file the app saved." };
+    return { ok: false, error: tx("That file couldn't be read. Pick the .json file the app saved.", 'אי אפשר לקרוא את הקובץ. בחר את קובץ ה-JSON שהאפליקציה שמרה.') };
   }
 }
 

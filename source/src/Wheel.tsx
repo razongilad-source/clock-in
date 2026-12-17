@@ -1,3 +1,4 @@
+import { tx } from './i18n';
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Animated, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
@@ -153,9 +154,9 @@ export function TimeWheel({ label, h, m, onChange, tint }: {
       <Text style={styles.cardLabel}>{label}</Text>
       <View style={styles.wheels}>
         <View pointerEvents="none" style={[styles.band, { backgroundColor: tint }]} />
-        <Wheel count={24} value={h} width={58} label={`${label} hour`} onChange={v => onChange(v, m)} />
+        <Wheel count={24} value={h} width={58} label={tx(`${label} hour`, `${label}, שעה`)} onChange={v => onChange(v, m)} />
         <Text style={styles.colon}>:</Text>
-        <Wheel count={60} value={m} width={58} label={`${label} minute`} onChange={v => onChange(h, v)} />
+        <Wheel count={60} value={m} width={58} label={tx(`${label} minute`, `${label}, דקה`)} onChange={v => onChange(h, v)} />
       </View>
     </View>
   );
@@ -170,7 +171,8 @@ const styles = StyleSheet.create({
     shadowColor: C.ink, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 1, shadowRadius: 0,
   },
   cardLabel: { fontFamily: F.black, fontSize: 15, color: C.ink },
-  wheels: { flexDirection: 'row', alignItems: 'center', overflow: 'hidden' },
+  // Hours stay on the left of the minutes in Hebrew too.
+  wheels: { flexDirection: 'row', alignItems: 'center', overflow: 'hidden', direction: 'ltr' },
   band: {
     position: 'absolute', left: 4, right: 4, top: ROW * 2, height: ROW, borderRadius: 14,
     borderWidth: 2, borderColor: C.ink,

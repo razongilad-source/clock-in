@@ -20,12 +20,15 @@ import {
   PUSH_URL, disablePush, enablePush, fromHomeScreen, permission, pushSupported, registerWorker, scheduleAlerts, sendTest,
 } from './src/push';
 import {
-  WEEKDAYS, dayKey, dayKeyOf, dayLabel, fmtClock, fmtDuration, hhmm, money, pad, shiftDay, shiftMs,
+  dayKey, dayKeyOf, dayLabel, fmtClock, fmtDuration, hhmm, money, pad, shiftDay, shiftMs,
 } from './src/time';
 import { JobDay, MonthJob, PARTS, dayDetail, holidayCheck, monthSummary } from './src/pay';
 import { BoardItem, boardItems } from './src/board';
 import { netEstimate } from './src/tax';
-import { PLACE, holidaysInMonth, nextRest } from './src/shabbat';
+import { holName, holidaysInMonth, nextRest, place, restTitle } from './src/shabbat';
+import {
+  Lang, dayLetter, dayName, dayShort, isHe, monthName as mName, monthShort, nDays, setLang, tx,
+} from './src/i18n';
 import { canBackup, pickBackup, readBackup, restoreBackup, saveBackup, shareFile } from './src/backup';
 import { makeMonthReport } from './src/report';
 import { scheduleMorning } from './src/notify';
@@ -34,10 +37,8 @@ import { TimeWheel } from './src/Wheel';
 import { Dial, Toast } from './src/Dial';
 
 type Tab = 'clock' | 'month' | 'settings';
-const TABS: [Tab, string][] = [['clock', 'Clock'], ['month', 'Month'], ['settings', 'Settings']];
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const WEEK = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const TABS: Tab[] = ['clock', 'month', 'settings'];
+const tabLabel = (t: Tab) => (t === 'clock' ? tx('Clock', 'שעון') : t === 'month' ? tx('Month', 'חודש') : tx('Settings', 'הגדרות'));
 const NATIVE = Platform.OS !== 'web';
 const FORGOT_AFTER = 12 * 3600000;
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -45,7 +46,7 @@ const tap = () => { if (NATIVE) Haptics.selectionAsync().catch(() => {}); };
 const thump = () => { if (NATIVE) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {}); };
 const cheer = () => { if (NATIVE) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {}); };
 const num = (v: string) => parseFloat(v.replace(',', '.'));
-const monthName = (ym: string) => { const [y, m] = ym.split('-').map(Number); return `${MONTHS[m - 1].slice(0, 3)} ${y}`; };
+const monthName = (ym: string) => { const [y, m] = ym.split('-').map(Number); return `${monthShort(m - 1)} ${y}`; };
 
 type Store = Data & {
   commitShifts: (s: Shift[]) => void;
@@ -102,7 +103,7 @@ function Root() {
       else if (goal > 0 && !rec.goalDone && pay >= goal) {
         next.goalDone = true;
         if (!silent) show = {
-          kind: 'goal', pay, goal, month: MONTHS[d.getMonth()],
+          kind: 'goal', pay, goal, month: mName(d.getMonth()),
           daysLeft: new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate(),
         };
       }
@@ -121,11 +122,13 @@ function Root() {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+  const he = data?.settings.lang === 'he';
+  // The tab blob slides from the left edge; in Hebrew the tabs run right to left.
+  const tabPos = (t: Tab) => { const i = TABS.indexOf(t); return he ? TABS.length - 1 - i : i; };
   React.useEffect(() => {
-    Animated.spring(slide, {
-      toValue: TABS.findIndex(t => t[0] === tab), useNativeDriver: NATIVE, friction: 8, tension: 90,
-    }).start();
-  }, [tab, slide]);
+    Animated.spring(slide, { toValue: tabPos(tab), useNativeDriver: NATIVE, friction: 8, tension: 90 }).start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, slide, he]);
 
   const store: Store | null = useMemo(() => data && {
     ...data,
@@ -140,9 +143,11 @@ function Root() {
   }, [data]);
 
   if (!store) return <View style={{ flex: 1, backgroundColor: C.sun }} />;
+  setLang(store.settings.lang);
 
   return (
-    <View style={{ flex: 1, backgroundColor: tab === 'clock' ? C.sun : C.lilac }}>
+    <View key={store.settings.lang} {...({ dir: he ? 'rtl' : 'ltr', lang: store.settings.lang } as object)}
+      style={{ flex: 1, backgroundColor: tab === 'clock' ? C.sun : C.lilac }}>
       <StatusBar style="dark" />
       <View style={{ flex: 1, paddingTop: insets.top + 6 }}>
         {tab === 'clock' && <ClockScreen s={store} now={now} goSettings={() => setTab('settings')} />}
@@ -156,10 +161,10 @@ function Root() {
               width: tabW, transform: [{ translateX: Animated.multiply(slide, tabW) }],
             }]} />
           )}
-          {TABS.map(([k, label]) => (
+          {TABS.map(k => (
             <Pressable key={k} onPress={() => { tap(); setTab(k); }} style={styles.tab}
               accessibilityRole="tab" accessibilityState={{ selected: tab === k }}>
-              <Text style={[styles.tabText, tab === k && { color: C.ink }]}>{label}</Text>
+              <Text style={[styles.tabText, tab === k && { color: C.ink }]}>{tabLabel(k)}</Text>
             </Pressable>
           ))}
         </View>
@@ -182,7 +187,7 @@ function maskFor(s: Data): Mask {
     on,
     money: (n, label) => (on ? label : money(n)),
     dur: (ms, label) => (on ? label : fmtDuration(ms)),
-    job: j => (on ? `Work ${Math.max(0, s.jobs.findIndex(x => x.id === j.id)) + 1}` : j.name),
+    job: j => (on ? `${tx('Work', 'עבודה')} ${Math.max(0, s.jobs.findIndex(x => x.id === j.id)) + 1}` : j.name),
   };
 }
 
@@ -190,14 +195,30 @@ function HideBtn({ s, style }: { s: Store; style?: object }) {
   const on = s.settings.privacy;
   return (
     <Pressable onPress={() => { tap(); s.commitSettings({ ...s.settings, privacy: !on }); }} hitSlop={8}
-      accessibilityRole="switch" accessibilityState={{ checked: on }} accessibilityLabel="Hide amounts, hours and job names"
+      accessibilityRole="switch" accessibilityState={{ checked: on }} accessibilityLabel={tx('Hide amounts, hours and job names', 'הסתר סכומים, שעות ושמות עבודות')}
       style={[styles.hideBtn, on && { backgroundColor: C.ink }, style]}>
       <View style={[styles.hideEye, on && { borderColor: C.sun }]}>
         <View style={[styles.hidePupil, on && { backgroundColor: C.sun }]} />
         {on && <View style={styles.hideSlash} />}
       </View>
-      <Text style={[styles.hideTxt, on && { color: C.sun }]}>{on ? 'Show' : 'Hide'}</Text>
+      <Text style={[styles.hideTxt, on && { color: C.sun }]}>{on ? tx('Show', 'הצג') : tx('Hide', 'הסתר')}</Text>
     </Pressable>
+  );
+}
+
+// English or Hebrew, on the home screen. Each side is written in its own language.
+function LangBtn({ s }: { s: Store }) {
+  const cur = s.settings.lang;
+  const pick = (l: Lang) => { if (l === cur) return; tap(); s.commitSettings({ ...s.settings, lang: l }); };
+  return (
+    <View style={[styles.langBtn, { direction: 'ltr' }]} accessibilityRole="radiogroup" accessibilityLabel={tx('Language', 'שפה')}>
+      {(['en', 'he'] as const).map(l => (
+        <Pressable key={l} onPress={() => pick(l)} hitSlop={6} accessibilityRole="radio" accessibilityState={{ selected: cur === l }}
+          accessibilityLabel={l === 'en' ? 'English' : 'עברית'} style={[styles.langOpt, cur === l && { backgroundColor: C.ink }]}>
+          <Text style={[styles.langTxt, cur === l && { color: C.sun }]}>{l === 'en' ? 'EN' : 'עב'}</Text>
+        </Pressable>
+      ))}
+    </View>
   );
 }
 
@@ -208,7 +229,7 @@ function QuoteCard({ q }: { q: { text: string; source: string; meaning: string }
       <Text style={styles.quoteText}>{q.text}</Text>
       <View style={styles.quoteFoot}>
         <Pressable onPress={() => { tap(); setOpen(!open); }} hitSlop={8} accessibilityRole="button" accessibilityState={{ expanded: open }}>
-          <Text style={styles.quoteMore}>{open ? 'הסתר' : 'מה זה אומר?'}</Text>
+          <Text style={styles.quoteMore}>{open ? tx('Hide', 'הסתר') : tx('What does it mean?', 'מה זה אומר?')}</Text>
         </Pressable>
         <Text style={styles.quoteSrc}>{q.source}</Text>
       </View>
@@ -257,39 +278,40 @@ function PayBreakdown({ r, day, mk }: { r: JobDay; day: string; mk: Mask }) {
         <Line key={p.key} left={p.label} mid={mk.on ? `${Math.round(p.mult * 100)}%` : `${fmtDuration(r.parts[p.key])} × ${Math.round(p.mult * 100)}%`}
           right={mk.money((r.parts[p.key] / H) * p.mult * r.job.rate, '')} />
       ))}
-      {r.breakMin > 0 && r.shifts.length > 0 && <Line left="Break, unpaid" mid={mk.on ? '' : `${r.breakMin}m`} right={mk.on ? '' : '₪0'} />}
-      {r.tips > 0 && <Line left="Tips" right={mk.money(r.tips, '')} />}
-      {r.travel > 0 && <Line left="Travel" right={mk.money(r.travel, '')} />}
-      {r.holiday > 0 && <Line left="Holiday pay" mid={mk.on ? '' : `${fmtDuration((r.holidayHours ?? 0) * 3600000)} × 100%`} right={mk.money(r.holiday, '')} />}
-      {!!r.off && <Line left={r.off === 'vacation' ? 'Vacation day' : `Sick day ${r.sickDay}`} mid={mk.on ? '' : `${fmtDuration((r.offHours ?? 0) * 3600000)} × ${Math.round((r.offFrac ?? 0) * 100)}%`} right={mk.money(r.offPay, '')} />}
-      <Line left="Total" right={mk.money(r.pay, '')} strong />
+      {r.breakMin > 0 && r.shifts.length > 0 && <Line left={tx('Break, unpaid', 'הפסקה, לא בתשלום')} mid={mk.on ? '' : tx(`${r.breakMin}m`, `${r.breakMin} ד׳`)} right={mk.on ? '' : '₪0'} />}
+      {r.tips > 0 && <Line left={tx('Tips', 'טיפים')} right={mk.money(r.tips, '')} />}
+      {r.travel > 0 && <Line left={tx('Travel', 'נסיעות')} right={mk.money(r.travel, '')} />}
+      {r.holiday > 0 && <Line left={tx('Holiday pay', 'דמי חג')} mid={mk.on ? '' : `${fmtDuration((r.holidayHours ?? 0) * 3600000)} × 100%`} right={mk.money(r.holiday, '')} />}
+      {!!r.off && <Line left={r.off === 'vacation' ? tx('Vacation day', 'יום חופשה') : `${tx('Sick day', 'יום מחלה')} ${r.sickDay}`} mid={mk.on ? '' : `${fmtDuration((r.offHours ?? 0) * 3600000)} × ${Math.round((r.offFrac ?? 0) * 100)}%`} right={mk.money(r.offPay, '')} />}
+      <Line left={tx('Total', 'סה״כ')} right={mk.money(r.pay, '')} strong />
       {!!r.off && (
         <Text style={styles.note}>
           {r.off === 'vacation'
-            ? 'A vacation day pays your average day in the 3 months before it, without travel.'
-            : 'By the Sick Pay Law: nothing for the first day of an illness, half for the 2nd and 3rd, and your full average day from the 4th. No travel on sick days.'}
+            ? tx('A vacation day pays your average day in the 3 months before it, without travel.', 'יום חופשה משולם לפי יום העבודה הממוצע שלך ב-3 החודשים שלפניו, בלי נסיעות.')
+            : tx('By the Sick Pay Law: nothing for the first day of an illness, half for the 2nd and 3rd, and your full average day from the 4th. No travel on sick days.', 'לפי חוק דמי מחלה: היום הראשון של המחלה לא משולם, השני והשלישי בחצי, ומהרביעי יום ממוצע מלא. בימי מחלה אין נסיעות.')}
         </Text>
       )}
       {r.holiday > 0 && (
         <Text style={styles.note}>
-          Holiday pay is your average day in the 3 months before the holiday, without travel. To get it, work the day before and the day after, or be off with your employer's OK.
+          {tx('Holiday pay is your average day in the 3 months before the holiday, without travel. To get it, work the day before and the day after, or be off with your employer\'s OK.', 'דמי חג הם יום העבודה הממוצע שלך ב-3 החודשים שלפני החג, בלי נסיעות. כדי לקבל אותם, צריך לעבוד ביום שלפני החג וביום שאחריו, או להיעדר בהסכמת המעסיק.')}
         </Text>
       )}
       {r.shifts.length > 0 && (
         <Text style={styles.note}>
           {r.job.overtime
-            ? `Regular day ${fmtDuration(r.regMs)}${r.job.shortDay !== null ? ` (${WEEKDAYS[r.job.shortDay]} is the short day)` : ''}. Past that, 125% for 2 hours and 150% after.`
-            : 'Overtime by law is off for this job.'}
-          {r.breakMin > 0 ? ' The break comes off the start of the day.' : ''}
+            ? tx(`Regular day ${fmtDuration(r.regMs)}${r.job.shortDay !== null ? ` (${dayShort(r.job.shortDay)} is the short day)` : ''}. Past that, 125% for 2 hours and 150% after.`,
+              `יום רגיל ${fmtDuration(r.regMs)}${r.job.shortDay !== null ? ` (יום ${dayShort(r.job.shortDay)} הוא היום הקצר)` : ''}. אחרי זה 125% לשעתיים ו-150% מעבר להן.`)
+            : tx('Overtime by law is off for this job.', 'שעות נוספות לפי החוק כבויות בעבודה הזאת.')}
+          {r.breakMin > 0 ? tx(' The break comes off the start of the day.', ' ההפסקה יורדת מתחילת היום.') : ''}
         </Text>
       )}
       {r.windows.map(w => (
         <Text key={w.start} style={styles.note}>
-          {w.title} in {PLACE}: {dayLabel(w.start)} to {dayLabel(w.end)}. Hours in it are paid at 150%.
+          {tx(`${restTitle(w)} in ${place()}: ${dayLabel(w.start)} to ${dayLabel(w.end)}. Hours in it are paid at 150%.`, `${restTitle(w)} ב${place()}: מ${dayLabel(w.start)} עד ${dayLabel(w.end)}. השעות בזמן הזה משולמות ב-150%.`)}
         </Text>
       ))}
       {!r.windows.length && r.job.shabbat && weekend && r.shifts.length > 0 && (
-        <Text style={styles.note}>None of these hours fell on Shabbat.</Text>
+        <Text style={styles.note}>{tx('None of these hours fell on Shabbat.', 'אף אחת מהשעות האלה לא הייתה בשבת.')}</Text>
       )}
     </View>
   );
@@ -299,8 +321,8 @@ function PayBreakdown({ r, day, mk }: { r: JobDay; day: string; mk: Mask }) {
 
 function greeting(name: string) {
   const h = new Date().getHours();
-  const p = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-  return `${p}, ${name || 'there'}`;
+  const p = h < 12 ? tx('Good morning', 'בוקר טוב') : h < 18 ? tx('Good afternoon', 'צהריים טובים') : tx('Good evening', 'ערב טוב');
+  return name ? `${p}, ${name}` : p;
 }
 
 function lastTimes(shifts: Shift[], jobId: string) {
@@ -343,7 +365,9 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
     const sd = shiftDay(shift);
     const after = dayDetail({ ...s, shifts: next }, sd, end.getTime());
     const len = fmtDuration(shiftMs({ ...shift, end: end.toISOString() }));
-    setToast(mk.on ? 'Shift saved.' : anyRate ? `Saved ${len}. ${sd === today ? 'Today' : 'That day'} so far ${money(after.pay)}` : `Saved ${len}`);
+    setToast(mk.on ? tx('Shift saved.', 'המשמרת נשמרה.') : anyRate
+      ? tx(`Saved ${len}. ${sd === today ? 'Today' : 'That day'} so far ${money(after.pay)}`, `נשמרו ${len}. ${sd === today ? 'היום' : 'באותו יום'} עד עכשיו ${money(after.pay)}`)
+      : tx(`Saved ${len}`, `נשמרו ${len}`));
     if (job.tips) setTipsAsk({ day: sd, job });
   };
 
@@ -377,18 +401,18 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
     const job = s.jobs.find(j => j.id === forgot.jobId) ?? active;
     card = (
       <View style={[styles.alert, styles.lift]} accessibilityRole="alert">
-        <Text style={styles.alertTitle}>Still at {mk.job(job)}?</Text>
+        <Text style={styles.alertTitle}>{tx(`Still at ${mk.job(job)}?`, `עדיין ב${mk.job(job)}?`)}</Text>
         <Text style={styles.alertTxt}>
-          You clocked in {dayLabel(new Date(forgot.start).getTime())}, {mk.dur(now - new Date(forgot.start).getTime(), 'over 12 hours')} ago.
-          If you forgot to clock out, set the time you left.
+          {tx(`You clocked in ${dayLabel(new Date(forgot.start).getTime())}, ${mk.dur(now - new Date(forgot.start).getTime(), 'over 12 hours')} ago. If you forgot to clock out, set the time you left.`,
+            `נכנסת ב${dayLabel(new Date(forgot.start).getTime())}, לפני ${mk.dur(now - new Date(forgot.start).getTime(), 'יותר מ-12 שעות')}. אם שכחת לצאת, רשום מתי יצאת.`)}
         </Text>
         {!fixing && (
           <View style={styles.btnRow}>
             <Pressable onPress={startFix} style={[styles.smallBtn, { backgroundColor: C.ink }]}>
-              <Text style={[styles.smallBtnTxt, { color: C.sun }]}>Set out time</Text>
+              <Text style={[styles.smallBtnTxt, { color: C.sun }]}>{tx('Set out time', 'רשום שעת יציאה')}</Text>
             </Pressable>
             <Pressable onPress={() => setDismissed(forgot.id)} style={styles.smallBtn}>
-              <Text style={styles.smallBtnTxt}>I'm still here</Text>
+              <Text style={styles.smallBtnTxt}>{tx('I\'m still here', 'אני עדיין כאן')}</Text>
             </Pressable>
           </View>
         )}
@@ -400,7 +424,8 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
     card = (
       <Pressable onPress={goSettings} style={styles.nudge} accessibilityRole="button">
         <Text style={styles.nudgeTxt}>
-          {lastBackup ? `Last backup was ${Math.floor((now - lastBackup) / 86400000)} days ago.` : 'Your hours live only on this phone.'} Back them up in Settings.
+          {lastBackup ? tx(`Last backup was ${Math.floor((now - lastBackup) / 86400000)} days ago.`, `הגיבוי האחרון היה לפני ${Math.floor((now - lastBackup) / 86400000)} ימים.`) : tx('Your hours live only on this phone.', 'השעות שמורות רק בטלפון הזה.')}
+          {tx(' Back them up in Settings.', ' אפשר לגבות אותן בהגדרות.')}
         </Text>
       </Pressable>
     );
@@ -412,12 +437,15 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
     <View style={{ flex: 1, paddingHorizontal: 22 }}>
       <View style={styles.helloRow}>
         <Text style={[styles.hello, { flex: 1 }]} accessibilityRole="header">{greeting(s.settings.name)}</Text>
-        <HideBtn s={s} style={{ marginTop: 10 }} />
+        <View style={styles.topBtns}>
+          <HideBtn s={s} />
+          <LangBtn s={s} />
+        </View>
       </View>
       <Text style={styles.sub}>
         {open
-          ? <>In at {mk.job(active)} since {hhmm(open.start)}. <Text style={styles.subBold}>Tap when you swipe out.</Text></>
-          : 'Tap when you swipe your card in.'}
+          ? <>{tx(`In at ${mk.job(active)} since ${hhmm(open.start)}. `, `ב${mk.job(active)} מ-${hhmm(open.start)}. `)}<Text style={styles.subBold}>{tx('Tap when you swipe out.', 'לחץ כשאתה מעביר כרטיס ביציאה.')}</Text></>
+          : tx('Tap when you swipe your card in.', 'לחץ כשאתה מעביר כרטיס בכניסה.')}
       </Text>
       {card}
 
@@ -443,19 +471,19 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
         {fixing ? (
           <View style={{ width: '100%', maxWidth: 260 }}>
             <View style={{ flexDirection: 'row' }}>
-              <TimeWheel label="Out" h={fixing.h} m={fixing.m} tint={C.lilac} onChange={(h, m) => setFixing({ h, m })} />
+              <TimeWheel label={tx('Out', 'יציאה')} h={fixing.h} m={fixing.m} tint={C.lilac} onChange={(h, m) => setFixing({ h, m })} />
             </View>
-            <Pressable onPress={saveFix} style={[styles.btn, styles.lift]}><Text style={styles.btnTxt}>Save out time</Text></Pressable>
-            <Pressable onPress={() => setFixing(null)} style={{ padding: 10 }}><Text style={styles.close}>Cancel</Text></Pressable>
+            <Pressable onPress={saveFix} style={[styles.btn, styles.lift]}><Text style={styles.btnTxt}>{tx('Save out time', 'שמור שעת יציאה')}</Text></Pressable>
+            <Pressable onPress={() => setFixing(null)} style={{ padding: 10 }}><Text style={styles.close}>{tx('Cancel', 'ביטול')}</Text></Pressable>
           </View>
         ) : areaH > 0 && (
           <>
             <Dial size={dial} active={!!open} armed={armed} hours={open ? shiftMs(open, now) / 3600000 : 0} onPress={press}
-              label={armed ? 'Clock out?' : open ? 'Clock out' : 'Clock in'}
-              time={armed ? 'Tap again to confirm' : open ? (mk.on ? 'Shift running' : fmtClock(shiftMs(open, now))) : hhmm(now)} />
+              label={armed ? tx('Clock out?', 'לצאת?') : open ? tx('Clock out', 'יציאה') : tx('Clock in', 'כניסה')}
+              time={armed ? tx('Tap again to confirm', 'לחץ שוב לאישור') : open ? (mk.on ? tx('Shift running', 'משמרת פעילה') : fmtClock(shiftMs(open, now))) : hhmm(now)} />
             {open && (armed ? (
               <Pressable onPress={() => { tap(); setArmed(false); }} style={[styles.cancelBtn, styles.lift]} accessibilityRole="button">
-                <Text style={styles.cancelTxt}>Cancel, stay clocked in</Text>
+                <Text style={styles.cancelTxt}>{tx('Cancel, stay clocked in', 'ביטול, להישאר במשמרת')}</Text>
               </Pressable>
             ) : <View style={{ height: 48 }} />)}
           </>
@@ -464,21 +492,21 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
 
       <View style={styles.row}>
         <View style={[styles.pill, styles.lift, { backgroundColor: C.white }]}>
-          <Text style={[styles.pillNum, mk.on && styles.pillMasked]}>{mk.dur(day.netMs, 'Hours today')}</Text>
-          {anyRate && <Text style={[styles.pillMoney, mk.on && styles.pillMaskedMoney]}>{mk.money(day.pay, 'Pay today')}</Text>}
-          <Text style={styles.pillLbl}>{breakToday > 0 ? (mk.on ? 'after the break' : `today, after ${breakToday}m break`) : mk.on ? 'so far' : 'today'}</Text>
+          <Text style={[styles.pillNum, mk.on && styles.pillMasked]}>{mk.dur(day.netMs, tx('Hours today', 'שעות היום'))}</Text>
+          {anyRate && <Text style={[styles.pillMoney, mk.on && styles.pillMaskedMoney]}>{mk.money(day.pay, tx('Pay today', 'שכר היום'))}</Text>}
+          <Text style={styles.pillLbl}>{breakToday > 0 ? (mk.on ? tx('after the break', 'אחרי ההפסקה') : tx(`today, after ${breakToday}m break`, `היום, אחרי ${breakToday} ד׳ הפסקה`)) : mk.on ? tx('so far', 'עד עכשיו') : tx('today', 'היום')}</Text>
         </View>
         <View style={[styles.pill, styles.lift, { backgroundColor: C.mint }]}>
-          <Text style={[styles.pillNum, mk.on && styles.pillMasked]}>{anyRate ? mk.money(month.pay, 'Month pay') : mk.dur(month.netMs, 'Month hours')}</Text>
+          <Text style={[styles.pillNum, mk.on && styles.pillMasked]}>{anyRate ? mk.money(month.pay, tx('Month pay', 'שכר החודש')) : mk.dur(month.netMs, tx('Month hours', 'שעות החודש'))}</Text>
           {s.settings.goal > 0 ? (
             <>
               <Bar value={month.pay} goal={s.settings.goal} />
-              <Text style={styles.pillLbl}>{mk.on ? 'Progress to your goal' : `${Math.round((month.pay / s.settings.goal) * 100)}% of ${money(s.settings.goal)}`}</Text>
+              <Text style={styles.pillLbl}>{mk.on ? tx('Progress to your goal', 'התקדמות ליעד') : tx(`${Math.round((month.pay / s.settings.goal) * 100)}% of ${money(s.settings.goal)}`, `${Math.round((month.pay / s.settings.goal) * 100)}% מתוך ${money(s.settings.goal)}`)}</Text>
             </>
           ) : (
             <>
-              <Text style={styles.pillSmall}>{mk.dur(month.netMs, 'Hours this month')}</Text>
-              <Text style={styles.pillLbl}>{MONTHS[d.getMonth()]} so far</Text>
+              <Text style={styles.pillSmall}>{mk.dur(month.netMs, tx('Hours this month', 'שעות החודש'))}</Text>
+              <Text style={styles.pillLbl}>{tx(`${mName(d.getMonth())} so far`, `${mName(d.getMonth())} עד עכשיו`)}</Text>
             </>
           )}
         </View>
@@ -499,15 +527,15 @@ function TipsPrompt({ s, day, job, name, done }: { s: Store; day: string; job: J
   };
   return (
     <View style={[styles.alert, styles.lift]}>
-      <Text style={styles.alertTitle}>Tips at {name}?</Text>
+      <Text style={styles.alertTitle}>{tx(`Tips at ${name}?`, `טיפים ב${name}?`)}</Text>
       <View style={styles.btnRow}>
         <Text style={styles.shekel}>₪</Text>
         <TextInput value={v} onChangeText={setV} keyboardType="decimal-pad" placeholder="0" placeholderTextColor={C.soft}
-          style={[styles.tipsInput, { flex: 1 }]} accessibilityLabel={`Tips at ${name}`} onSubmitEditing={save} />
+          style={[styles.tipsInput, { flex: 1 }]} accessibilityLabel={tx(`Tips at ${name}`, `טיפים ב${name}`)} onSubmitEditing={save} />
         <Pressable onPress={save} style={[styles.smallBtn, { backgroundColor: C.ink }]}>
-          <Text style={[styles.smallBtnTxt, { color: C.sun }]}>Save</Text>
+          <Text style={[styles.smallBtnTxt, { color: C.sun }]}>{tx('Save', 'שמור')}</Text>
         </Pressable>
-        <Pressable onPress={done} style={styles.smallBtn}><Text style={styles.smallBtnTxt}>Skip</Text></Pressable>
+        <Pressable onPress={done} style={styles.smallBtn}><Text style={styles.smallBtnTxt}>{tx('Skip', 'דלג')}</Text></Pressable>
       </View>
     </View>
   );
@@ -528,7 +556,7 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
   const payslip = sum.perJob.filter(p => p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday + p.off, 0);
   const cash = sum.perJob.filter(p => !p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday + p.off, 0);
   const hols = holidaysInMonth(y, m);
-  const bigText = anyRate ? mk.money(sum.pay, 'Month pay') : mk.dur(sum.netMs, 'Month hours');
+  const bigText = anyRate ? mk.money(sum.pay, tx('Month pay', 'שכר החודש')) : mk.dur(sum.netMs, tx('Month hours', 'שעות החודש'));
   const bigSize = bigText.length <= 6 ? 46 : bigText.length === 7 ? 40 : 34; // the web can't shrink text to fit
   const board = boardItems(s, y, m, now, mk);
   const net = netEstimate(payslip, cash + sum.tips, s.settings, y, m);
@@ -546,9 +574,9 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 28 }} keyboardShouldPersistTaps="handled">
       <View style={styles.monthHead}>
-        <Pressable onPress={() => go(-1)} hitSlop={12} accessibilityLabel="Previous month"><Text style={styles.arrow}>‹</Text></Pressable>
-        <Text style={styles.monthTitle} accessibilityRole="header">{MONTHS[m]} {y}</Text>
-        <Pressable onPress={() => go(1)} hitSlop={12} accessibilityLabel="Next month"><Text style={styles.arrow}>›</Text></Pressable>
+        <Pressable onPress={() => go(-1)} hitSlop={12} accessibilityLabel={tx('Previous month', 'החודש הקודם')}><Text style={styles.arrow}>{isHe() ? '›' : '‹'}</Text></Pressable>
+        <Text style={styles.monthTitle} accessibilityRole="header">{mName(m)} {y}</Text>
+        <Pressable onPress={() => go(1)} hitSlop={12} accessibilityLabel={tx('Next month', 'החודש הבא')}><Text style={styles.arrow}>{isHe() ? '‹' : '›'}</Text></Pressable>
       </View>
 
       <View style={[styles.totalCard, styles.lift]}>
@@ -557,15 +585,15 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
           <HideBtn s={s} style={styles.hideOnCard} />
         </View>
         <Text style={styles.totalSmall}>
-          {mk.on ? 'Hours and workdays are hidden' : anyRate ? `${fmtDuration(sum.netMs)} over ${sum.days} ${sum.days === 1 ? 'day' : 'days'}, before tax`
-            : `${sum.days} days. Add your hourly rate in Settings.`}
+          {mk.on ? tx('Hours and workdays are hidden', 'השעות וימי העבודה מוסתרים') : anyRate ? tx(`${fmtDuration(sum.netMs)} over ${nDays(sum.days)}, before tax`, `${fmtDuration(sum.netMs)} ב-${nDays(sum.days)}, לפני מס`)
+            : tx(`${nDays(sum.days)}. Add your hourly rate in Settings.`, `${nDays(sum.days)}. הוסף את השכר לשעה בהגדרות.`)}
         </Text>
         {sum.perJob.length > 1 && sum.perJob.map(p => (
           <View key={p.job.id} style={styles.jobLine}>
             <View style={[styles.chipDot, { backgroundColor: p.job.color, borderColor: C.lilac }]} />
             <Text style={styles.jobLineName} numberOfLines={1}>{mk.job(p.job)}</Text>
-            <Text style={styles.jobLineVal}>{mk.dur(p.netMs, 'Hours')}</Text>
-            <Text style={[styles.jobLineVal, { color: C.sun, minWidth: 64, textAlign: 'right' }]}>{mk.money(p.wage + p.tips + p.travel + p.holiday + p.off, 'Pay')}</Text>
+            <Text style={styles.jobLineVal}>{mk.dur(p.netMs, tx('Hours', 'שעות'))}</Text>
+            <Text style={[styles.jobLineVal, { color: C.sun, minWidth: 64, textAlign: isHe() ? 'left' : 'right' }]}>{mk.money(p.wage + p.tips + p.travel + p.holiday + p.off, tx('Pay', 'שכר'))}</Text>
           </View>
         ))}
 
@@ -574,44 +602,43 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
           <View style={[styles.btnRow, { marginTop: 0 }]}>
             <Text style={[styles.shekel, { color: C.lilac }]}>₪</Text>
             <TextInput value={goalEdit} onChangeText={setGoalEdit} keyboardType="number-pad" autoFocus onSubmitEditing={saveGoal}
-              style={[styles.tipsInput, { flex: 1 }]} placeholder="Monthly goal" placeholderTextColor={C.soft} accessibilityLabel="Monthly goal" />
-            <Pressable onPress={saveGoal} style={[styles.smallBtn, { backgroundColor: C.sun }]}><Text style={styles.smallBtnTxt}>Save</Text></Pressable>
+              style={[styles.tipsInput, { flex: 1 }]} placeholder={tx('Monthly goal', 'יעד חודשי')} placeholderTextColor={C.soft} accessibilityLabel={tx('Monthly goal', 'יעד חודשי')} />
+            <Pressable onPress={saveGoal} style={[styles.smallBtn, { backgroundColor: C.sun }]}><Text style={styles.smallBtnTxt}>{tx('Save', 'שמור')}</Text></Pressable>
           </View>
         ) : s.settings.goal > 0 ? (
-          <Pressable onPress={() => setGoalEdit(String(s.settings.goal))} accessibilityRole="button" accessibilityLabel="Edit monthly goal">
+          <Pressable onPress={() => setGoalEdit(String(s.settings.goal))} accessibilityRole="button" accessibilityLabel={tx('Edit monthly goal', 'ערוך את היעד החודשי')}>
             <View style={styles.goalHead}>
-              <Text style={styles.goalTxt}>{mk.on ? 'Progress to your goal' : `${money(sum.pay)} of ${money(s.settings.goal)} goal`}</Text>
-              <Text style={styles.goalEdit}>Edit</Text>
+              <Text style={styles.goalTxt}>{mk.on ? tx('Progress to your goal', 'התקדמות ליעד') : tx(`${money(sum.pay)} of ${money(s.settings.goal)} goal`, `${money(sum.pay)} מתוך יעד של ${money(s.settings.goal)}`)}</Text>
+              <Text style={styles.goalEdit}>{tx('Edit', 'עריכה')}</Text>
             </View>
             <Bar value={sum.pay} goal={s.settings.goal} dark />
             <Text style={styles.goalSub}>
-              {sum.pay >= s.settings.goal ? 'Goal reached. Nice work.' : mk.on ? 'Keep going' : `${money(s.settings.goal - sum.pay)} to go`}
+              {sum.pay >= s.settings.goal ? tx('Goal reached. Nice work.', 'הגעת ליעד. כל הכבוד.') : mk.on ? tx('Keep going', 'ממשיכים') : tx(`${money(s.settings.goal - sum.pay)} to go`, `נשארו ${money(s.settings.goal - sum.pay)}`)}
             </Text>
           </Pressable>
         ) : (
-          <Pressable onPress={() => setGoalEdit('')} accessibilityRole="button"><Text style={styles.goalEdit}>Set a monthly goal</Text></Pressable>
+          <Pressable onPress={() => setGoalEdit('')} accessibilityRole="button"><Text style={styles.goalEdit}>{tx('Set a monthly goal', 'הצב יעד חודשי')}</Text></Pressable>
         )}
 
         {anyRate && sum.pay > 0 && (
           <>
             <View style={styles.cardRule} />
             <View style={styles.goalHead}>
-              <Text style={styles.netTxt}>{mk.on ? 'After-tax estimate' : `About ${money(net.net)} after tax`}</Text>
-              <InfoBtn open={netOpen} onPress={() => setNetOpen(!netOpen)} label="How the after-tax estimate works" />
+              <Text style={styles.netTxt}>{mk.on ? tx('After-tax estimate', 'הערכה אחרי מס') : tx(`About ${money(net.net)} after tax`, `בערך ${money(net.net)} אחרי מס`)}</Text>
+              <InfoBtn open={netOpen} onPress={() => setNetOpen(!netOpen)} label={tx('How the after-tax estimate works', 'איך מחושבת ההערכה אחרי מס')} />
             </View>
             {netOpen && (
               <View style={styles.breakdown}>
-                <Line left="On payslips, gross" right={mk.money(net.gross, '')} />
-                <Line left="Income tax" mid={`after ${net.points.total} credit points`} right={mk.on ? '' : `−${money(net.tax)}`} />
-                <Line left="National + health insurance" right={mk.on ? '' : `−${money(net.ni)}`} />
-                {net.pension > 0 && <Line left={`Pension ${s.settings.pension}%`} right={mk.on ? '' : `−${money(net.pension)}`} />}
-                {cash > 0 && <Line left="Not on a payslip" right={mk.on ? '' : `+${money(cash)}`} />}
-                {sum.tips > 0 && <Line left="Tips" right={mk.on ? '' : `+${money(sum.tips)}`} />}
-                <Line left="Estimated net" right={mk.money(net.net, '')} strong />
+                <Line left={tx('On payslips, gross', 'ברוטו בתלושים')} right={mk.money(net.gross, '')} />
+                <Line left={tx('Income tax', 'מס הכנסה')} mid={tx(`after ${net.points.total} credit points`, `אחרי ${net.points.total} נקודות זיכוי`)} right={mk.on ? '' : `−${money(net.tax)}`} />
+                <Line left={tx('National + health insurance', 'ביטוח לאומי ובריאות')} right={mk.on ? '' : `−${money(net.ni)}`} />
+                {net.pension > 0 && <Line left={tx(`Pension ${s.settings.pension}%`, `פנסיה ${s.settings.pension}%`)} right={mk.on ? '' : `−${money(net.pension)}`} />}
+                {cash > 0 && <Line left={tx('Not on a payslip', 'לא בתלוש')} right={mk.on ? '' : `+${money(cash)}`} />}
+                {sum.tips > 0 && <Line left={tx('Tips', 'טיפים')} right={mk.on ? '' : `+${money(sum.tips)}`} />}
+                <Line left={tx('Estimated net', 'נטו משוער')} strong right={mk.money(net.net, '')} />
                 <Text style={styles.note}>
-                  2026 rates. Credit points: {s.settings.points} as a resident
-                  {net.points.soldier ? `, plus 2 as a discharged soldier until ${monthName(s.settings.soldierTo)}` : ''}.
-                  Weekly overtime past 42 hours isn't counted. Your payslip has the final numbers.
+                  {tx(`2026 rates. Credit points: ${s.settings.points} as a resident${net.points.soldier ? `, plus 2 as a discharged soldier until ${monthName(s.settings.soldierTo)}` : ''}. Weekly overtime past 42 hours isn't counted. Your payslip has the final numbers.`,
+                    `לפי שיעורי 2026. נקודות זיכוי: ${s.settings.points} כתושב${net.points.soldier ? `, ועוד 2 כחייל משוחרר עד ${monthName(s.settings.soldierTo)}` : ''}. שעות נוספות שבועיות מעל 42 לא נספרות. המספרים הסופיים בתלוש.`)}
                 </Text>
               </View>
             )}
@@ -619,10 +646,10 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
         )}
       </View>
 
-      <Board items={board} onGo={go} />
+      <Board items={board} onGo={go} open={s.settings.boardOpen} setOpen={v => s.commitSettings({ ...s.settings, boardOpen: v })} />
 
       <View style={styles.grid}>
-        {WEEK.map((w, i) => <Text key={i} style={styles.wk}>{w}</Text>)}
+        {[0, 1, 2, 3, 4, 5, 6].map(i => <Text key={i} style={styles.wk}>{dayLetter(i)}</Text>)}
         {cells.map((n, i) => {
           if (!n) return <View key={i} style={styles.cell} />;
           const key = `${y}-${pad(m + 1)}-${pad(n)}`;
@@ -637,11 +664,11 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
           const isToday = key === dayKey(t);
           return (
             <Pressable key={i} style={styles.cell} onPress={() => { tap(); setSel(key); }}
-              accessibilityLabel={`${n} ${MONTHS[m]}${offOnly ? (offMark === '🤒' ? ', sick day' : ', vacation') : worked ? (mk.on ? ', worked' : `, ${fmtDuration(det.netMs)}, ${money(det.pay)}`) : ''}`}>
+              accessibilityLabel={`${n} ${mName(m)}${offOnly ? (offMark === '🤒' ? tx(', sick day', ', יום מחלה') : tx(', vacation', ', חופשה')) : worked ? (mk.on ? tx(', worked', ', עבדת') : `, ${fmtDuration(det.netMs)}, ${money(det.pay)}`) : ''}`}>
               <View style={[styles.dayBox, { backgroundColor: lead }, holiday && !worked && styles.holidayBox, worked && styles.dayLift, isToday && styles.today]}>
                 <Text style={styles.dayNum}>{n}</Text>
                 {offOnly ? <Text style={styles.dayEmoji}>{offMark}</Text> : worked && <Text style={styles.dayAmt} numberOfLines={1}>
-                  {mk.on ? 'Pay' : anyRate ? money(det.pay) : (det.netMs / 3600000).toFixed(1)}
+                  {mk.on ? tx('Pay', 'שכר') : anyRate ? money(det.pay) : (det.netMs / 3600000).toFixed(1)}
                 </Text>}
                 {worked && (det.rows.length > 1 || rest) && (
                   <View style={styles.dayDots}>
@@ -657,19 +684,19 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
       <View style={styles.legendWrap}>
         <View style={styles.legend}>
           <View style={[styles.miniDot, { backgroundColor: C.sun }]} />
-          <Text style={styles.legendTxt}>Shabbat or holiday hours, paid at 150%</Text>
+          <Text style={styles.legendTxt}>{tx('Shabbat or holiday hours, paid at 150%', 'שעות בשבת או בחג, ב-150%')}</Text>
         </View>
         <View style={styles.legend}>
           <View style={[styles.legendBox, { backgroundColor: C.sun }]} />
-          <Text style={styles.legendTxt}>Paid holiday</Text>
-          <View style={[styles.legendBox, styles.holidayBox, { marginLeft: 12 }]} />
-          <Text style={styles.legendTxt}>Holiday or special day</Text>
+          <Text style={styles.legendTxt}>{tx('Paid holiday', 'חג בתשלום')}</Text>
+          <View style={[styles.legendBox, styles.holidayBox, { marginStart: 12 }]} />
+          <Text style={styles.legendTxt}>{tx('Holiday or special day', 'חג או יום מיוחד')}</Text>
         </View>
         <View style={styles.legend}>
           <Text style={styles.legendEmoji}>🌴</Text>
-          <Text style={styles.legendTxt}>Vacation</Text>
-          <Text style={[styles.legendEmoji, { marginLeft: 12 }]}>🤒</Text>
-          <Text style={styles.legendTxt}>Sick day</Text>
+          <Text style={styles.legendTxt}>{tx('Vacation', 'חופשה')}</Text>
+          <Text style={[styles.legendEmoji, { marginStart: 12 }]}>🤒</Text>
+          <Text style={styles.legendTxt}>{tx('Sick day', 'יום מחלה')}</Text>
         </View>
       </View>
       <PayslipCheck s={s} y={y} m={m} now={now} perJob={sum.perJob} />
@@ -681,32 +708,48 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
 
 const TONE: Record<BoardItem['tone'], string> = { paid: C.sun, day: C.lilac, goal: C.mint, note: C.white };
 
-function Board({ items, onGo }: { items: BoardItem[]; onGo: (dir: number) => void }) {
+// The "This month" board opens and closes. Closed, it keeps the first item's headline in view.
+function Board({ items, onGo, open, setOpen }: { items: BoardItem[]; onGo: (dir: number) => void; open: boolean; setOpen: (v: boolean) => void }) {
+  const shown = open ? items : items.slice(0, 1);
+  const more = items.length - shown.length;
   return (
     <View style={[styles.board, styles.lift]}>
-      <Text style={styles.boardTitle}>This month</Text>
+      <Pressable onPress={() => { tap(); setOpen(!open); }} style={styles.boardHead} accessibilityRole="button" accessibilityState={{ expanded: open }}
+        accessibilityLabel={tx(open ? 'This month, tap to close' : 'This month, tap to open', open ? 'החודש, לחץ כדי לסגור' : 'החודש, לחץ כדי לפתוח')}>
+        <Text style={[styles.boardTitle, { flex: 1, marginBottom: 0 }]}>{tx('This month', 'החודש')}</Text>
+        {items.length > 1 && <Text style={styles.boardCount}>{open ? tx('Show less', 'פחות') : tx(`${items.length} notes`, `${items.length} עדכונים`)}</Text>}
+        <View style={[styles.boardToggle, open && { backgroundColor: C.ink }]}>
+          <Text style={[styles.boardToggleTxt, open && { color: C.sun }]}>{open ? '−' : '+'}</Text>
+        </View>
+      </Pressable>
       {items.length === 0
-        ? <Text style={styles.boardBody}>A regular month: no holidays and nothing to remember.</Text>
-        : items.map((it, i) => (
-          <Pressable key={it.key} disabled={!it.go} onPress={() => it.go && onGo(it.go)} accessibilityRole={it.go ? 'button' : undefined}
+        ? <Text style={styles.boardBody}>{tx('A regular month: no holidays and nothing to remember.', 'חודש רגיל: אין חגים ואין מה לזכור.')}</Text>
+        : shown.map((it, i) => (
+          <Pressable key={it.key} disabled={!it.go && open} onPress={() => (it.go ? onGo(it.go) : !open && setOpen(true))}
+            accessibilityRole={it.go || !open ? 'button' : undefined}
             style={[styles.boardRow, i > 0 && styles.boardRule]}>
             <View style={[styles.boardChip, { backgroundColor: TONE[it.tone] }]}>
               <Text style={styles.boardChipTxt} numberOfLines={1}>{it.chip}</Text>
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.boardItemTitle}>{it.title}</Text>
-              {!!it.body && <Text style={styles.boardBody}>{it.body}</Text>}
-              {it.lines?.map(l => (
+              {open && !!it.body && <Text style={styles.boardBody}>{it.body}</Text>}
+              {open && it.lines?.map(l => (
                 <View key={l} style={styles.boardLine}>
                   <View style={styles.boardTick} />
                   <Text style={[styles.boardBody, { flex: 1, marginTop: 0 }]}>{l}</Text>
                 </View>
               ))}
-              {!!it.foot && <Text style={styles.boardFoot}>{it.foot}</Text>}
+              {open && !!it.foot && <Text style={styles.boardFoot}>{it.foot}</Text>}
             </View>
-            {!!it.go && <Text style={styles.boardArrow}>{it.go < 0 ? '‹' : '›'}</Text>}
+            {!!it.go && <Text style={styles.boardArrow}>{(it.go < 0) !== isHe() ? '‹' : '›'}</Text>}
           </Pressable>
         ))}
+      {more > 0 && (
+        <Pressable onPress={() => { tap(); setOpen(true); }} style={styles.boardMore} accessibilityRole="button">
+          <Text style={styles.link}>{tx(`${more} more: holidays, goal, reminders`, `עוד ${more}: חגים, יעד ותזכורות`)}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -722,9 +765,9 @@ function PayslipCheck({ s, y, m, now, perJob }: { s: Store; y: number; m: number
   const mk = maskFor(s);
   return (
     <View style={[styles.board, styles.lift, { marginTop: 18, marginBottom: 0 }]}>
-      <Text style={styles.boardTitle}>Payslip check</Text>
+      <Text style={styles.boardTitle}>{tx('Payslip check', 'בדיקת תלוש')}</Text>
       {mk.on
-        ? <Text style={styles.boardBody}>Hidden while Hide is on.</Text>
+        ? <Text style={styles.boardBody}>{tx('Hidden while Hide is on.', 'מוסתר כשההסתרה פעילה.')}</Text>
         : jobs.map(p => <SlipJob key={p.job.id + ym} s={s} p={p} ym={ym} y={y} m={m} named={jobs.length > 1} />)}
     </View>
   );
@@ -754,46 +797,49 @@ function SlipJob({ s, p, ym, y, m, named }: { s: Store; p: MonthJob; ym: string;
   return (
     <View style={{ marginTop: 6 }}>
       {named && <Text style={styles.boardItemTitle}>{p.job.name}</Text>}
-      <Text style={styles.boardBody}>Your hours here add up to {money(app)} before tax, tips not included.</Text>
+      <Text style={styles.boardBody}>{tx(`Your hours here add up to ${money(app)} before tax, tips not included.`, `השעות שלך כאן מסתכמות ב-${money(app)} לפני מס, בלי טיפים.`)}</Text>
       <View style={styles.slipRow}>
-        <Text style={styles.slipLbl}>Gross on the payslip</Text>
+        <Text style={styles.slipLbl}>{tx('Gross on the payslip', 'ברוטו בתלוש')}</Text>
         <Text style={styles.breakLbl}>₪</Text>
         <TextInput value={gross} onChangeText={v => { setGross(v); commit(v, net); }} keyboardType="decimal-pad" placeholder="0"
-          placeholderTextColor={C.soft} style={[styles.breakInput, { width: 104 }]} accessibilityLabel="Gross on the payslip" />
+          placeholderTextColor={C.soft} style={[styles.breakInput, { width: 104 }]} accessibilityLabel={tx('Gross on the payslip', 'ברוטו בתלוש')} />
       </View>
       <View style={styles.slipRow}>
-        <Text style={styles.slipLbl}>Net to your bank</Text>
+        <Text style={styles.slipLbl}>{tx('Net to your bank', 'נטו לבנק')}</Text>
         <Text style={styles.breakLbl}>₪</Text>
         <TextInput value={net} onChangeText={v => { setNet(v); commit(gross, v); }} keyboardType="decimal-pad" placeholder="0"
-          placeholderTextColor={C.soft} style={[styles.breakInput, { width: 104 }]} accessibilityLabel="Net to your bank" />
+          placeholderTextColor={C.soft} style={[styles.breakInput, { width: 104 }]} accessibilityLabel={tx('Net to your bank', 'נטו לבנק')} />
       </View>
       {g > 0 && (
         <View style={[styles.slipVerdict, { backgroundColor: close ? C.mint : diff < 0 ? C.coral : C.sun }]}>
           <Text style={[styles.slipVerdictTxt, !close && diff < 0 && { color: C.white }]}>
-            {close ? `Matches your hours, within ${money(Math.abs(diff))}.`
-              : diff < 0 ? `${money(-diff)} less than your hours. Compare the lines below with the payslip: overtime, Shabbat hours, travel and holiday pay are the usual gaps.`
-                : `${money(diff)} more than your hours. It may be a bonus, convalescence pay, or hours missing from the app.`}
+            {close ? tx(`Matches your hours, within ${money(Math.abs(diff))}.`, `תואם לשעות שלך, בהפרש של עד ${money(Math.abs(diff))}.`)
+              : diff < 0 ? tx(`${money(-diff)} less than your hours. Compare the lines below with the payslip: overtime, Shabbat hours, travel and holiday pay are the usual gaps.`,
+                `${money(-diff)} פחות מהשעות שלך. השווה את השורות למטה לתלוש: שעות נוספות, שעות שבת, נסיעות ודמי חגים הם הפערים הנפוצים.`)
+                : tx(`${money(diff)} more than your hours. It may be a bonus, convalescence pay, or hours missing from the app.`,
+                  `${money(diff)} יותר מהשעות שלך. אולי בונוס, דמי הבראה, או שעות שחסרות באפליקציה.`)}
           </Text>
         </View>
       )}
       {g > 0 && n > 0 && (
         <Text style={[styles.boardBody, { marginTop: 8 }]}>
-          Deductions on the payslip: {money(g - n)}. The app expects about {money(expected)} for {est.pension > 0 ? 'tax, national insurance and pension' : 'tax and national insurance'}.
-          {Math.abs(g - n - expected) > 150 ? ' A bigger gap is often pension, meals or another deduction listed on the payslip.' : ''}
+          {tx(`Deductions on the payslip: ${money(g - n)}. The app expects about ${money(expected)} for ${est.pension > 0 ? 'tax, national insurance and pension' : 'tax and national insurance'}.`,
+            `הניכויים בתלוש: ${money(g - n)}. האפליקציה מצפה לבערך ${money(expected)} של ${est.pension > 0 ? 'מס, ביטוח לאומי ופנסיה' : 'מס וביטוח לאומי'}.`)}
+          {Math.abs(g - n - expected) > 150 ? tx(' A bigger gap is often pension, meals or another deduction listed on the payslip.', ' פער גדול יותר הוא בדרך כלל פנסיה, ארוחות או ניכוי אחר שמופיע בתלוש.') : ''}
         </Text>
       )}
       <Pressable onPress={() => { tap(); setOpen(!open); }} style={[styles.goalHead, { marginTop: 10 }]} accessibilityRole="button" accessibilityState={{ expanded: showParts }}>
-        <Text style={styles.link}>{showParts ? 'What the app counted' : 'Show what the app counted'}</Text>
+        <Text style={styles.link}>{showParts ? tx('What the app counted', 'מה האפליקציה ספרה') : tx('Show what the app counted', 'הצג מה האפליקציה ספרה')}</Text>
       </Pressable>
       {showParts && (
         <View style={styles.breakdown}>
           {PARTS.filter(x => p.parts[x.key] > 0).map(x => (
             <Line key={x.key} left={`${x.label} ${Math.round(x.mult * 100)}%`} mid={fmtDuration(p.parts[x.key])} right={money((p.parts[x.key] / H) * x.mult * p.job.rate)} />
           ))}
-          {p.travel > 0 && <Line left="Travel" right={money(p.travel)} />}
-          {p.holiday > 0 && <Line left="Holiday pay" right={money(p.holiday)} />}
-          {p.vacDays + p.sickDays > 0 && <Line left="Vacation and sick days" mid={`${p.vacDays + p.sickDays} ${p.vacDays + p.sickDays === 1 ? 'day' : 'days'}`} right={money(p.off)} />}
-          <Line left="Gross by your hours" right={money(app)} strong />
+          {p.travel > 0 && <Line left={tx('Travel', 'נסיעות')} right={money(p.travel)} />}
+          {p.holiday > 0 && <Line left={tx('Holiday pay', 'דמי חגים')} right={money(p.holiday)} />}
+          {p.vacDays + p.sickDays > 0 && <Line left={tx('Vacation and sick days', 'ימי חופשה ומחלה')} mid={nDays(p.vacDays + p.sickDays)} right={money(p.off)} />}
+          <Line left={tx('Gross by your hours', 'ברוטו לפי השעות')} right={money(app)} strong />
         </View>
       )}
     </View>
@@ -807,12 +853,12 @@ function ReportBtn({ s, y, m }: { s: Store; y: number; m: number }) {
   const make = async () => {
     tap(); setMsg(''); setState('making');
     try { setState(await makeMonthReport(s, y, m)); cheer(); }
-    catch { setState('idle'); setMsg("The PDF couldn't be made. Try again."); }
+    catch { setState('idle'); setMsg(tx("The PDF couldn't be made. Try again.", 'לא הצלחתי ליצור את ה-PDF. נסה שוב.')); }
   };
   const share = async () => {
     if (typeof state !== 'object') return;
     const how = await shareFile(state.blob, state.name);
-    if (how === 'downloaded') setMsg('PDF downloaded.');
+    if (how === 'downloaded') setMsg(tx('PDF downloaded.', 'ה-PDF ירד.'));
   };
   const ready = typeof state === 'object';
   return (
@@ -820,11 +866,12 @@ function ReportBtn({ s, y, m }: { s: Store; y: number; m: number }) {
       <Pressable onPress={ready ? share : make} disabled={state === 'making'}
         style={[styles.btn, styles.lift, { marginTop: 0 }, ready && { backgroundColor: C.mint }, state === 'making' && { opacity: 0.6 }]} accessibilityRole="button">
         <Text style={[styles.btnTxt, ready && { color: C.ink }]}>
-          {ready ? 'Share the PDF' : state === 'making' ? 'Making the PDF...' : `Make a PDF of ${MONTHS[m]}`}
+          {ready ? tx('Share the PDF', 'שתף את ה-PDF') : state === 'making' ? tx('Making the PDF...', 'יוצר PDF...') : tx(`Make a PDF of ${mName(m)}`, `צור PDF של ${mName(m)}`)}
         </Text>
       </Pressable>
       <Text style={[styles.note, { textAlign: 'center' }]}>
-        {msg || (ready ? `${state.name} is ready. Save it to Files or send it.` : 'Every day, shift, note and total of the month, with real numbers even when Hide is on.')}
+        {msg || (ready ? tx(`${state.name} is ready. Save it to Files or send it.`, `הקובץ ${state.name} מוכן. שמור אותו בקבצים או שלח אותו.`)
+          : tx('Every day, shift, note and total of the month, with real numbers even when Hide is on.', 'כל יום, משמרת, הערה וסכום של החודש, עם המספרים האמיתיים גם כשההסתרה פעילה.'))}
       </Text>
     </View>
   );
@@ -839,6 +886,7 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
   const [times, setTimes] = useState(() => lastTimes(s.shifts, jobId));
   const [err, setErr] = useState('');
   const [info, setInfo] = useState<Record<string, boolean>>({});
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [yy, mm, dd] = day.split('-').map(Number);
   const date = new Date(yy, mm - 1, dd);
   const anyRate = s.jobs.some(j => j.rate > 0);
@@ -855,7 +903,7 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
 
   const pickJob = (id: string) => { tap(); setJobId(id); setTimes(lastTimes(s.shifts, id)); setErr(''); };
   const add = () => {
-    if (span === 0) { setErr('In and out are the same time. Move one of the wheels.'); return; }
+    if (span === 0) { setErr(tx('In and out are the same time. Move one of the wheels.', 'שעת הכניסה והיציאה זהות. הזז אחד הגלגלים.')); return; }
     s.commitShifts([...s.shifts, { ...draft(), id: uid() }]);
     // Worked after all: the day is no longer off at this job.
     if (s.off[dayKeyOf(day, jobId)]) { const next = { ...s.off }; delete next[dayKeyOf(day, jobId)]; s.commitOff(next); }
@@ -888,26 +936,32 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
 
   return (
     <Modal transparent animationType="slide" onRequestClose={close}>
-      <Pressable style={styles.scrim} onPress={close} accessibilityLabel="Close" />
+      <Pressable style={styles.scrim} onPress={close} accessibilityLabel={tx('Close', 'סגור')} />
       <View style={styles.sheet}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 22, paddingBottom: 34 }}>
-          <Text style={styles.sheetTitle}>{DAYS[date.getDay()]}, {dd} {MONTHS[mm - 1]}</Text>
+          <View style={styles.sheetHead}>
+            <Text style={[styles.sheetTitle, { flex: 1 }]}>{isHe() ? `${dayName(date.getDay())}, ${dd} ב${mName(mm - 1)}` : `${dayName(date.getDay())}, ${dd} ${mName(mm - 1)}`}</Text>
+            <Pressable onPress={close} style={[styles.doneTop, styles.lift]} hitSlop={8} accessibilityRole="button"
+              accessibilityLabel={tx('Done, close the day', 'סיום, סגור את היום')}>
+              <Text style={styles.doneTopTxt}>{tx('Done', 'סיום')}</Text>
+            </Pressable>
+          </View>
           {anyRate && det.rows.length > 0 && (
-            <Text style={[styles.sheetTotal, mk.on && { fontSize: 22 }]}>{mk.on ? 'Pay for the day' : money(det.pay)} {!mk.on && det.netMs > 0 && <Text style={styles.sheetTotalSub}>for {fmtDuration(det.netMs)}</Text>}</Text>
+            <Text style={[styles.sheetTotal, mk.on && { fontSize: 22 }]}>{mk.on ? tx('Pay for the day', 'שכר היום') : money(det.pay)} {!mk.on && det.netMs > 0 && <Text style={styles.sheetTotalSub}>{tx(`for ${fmtDuration(det.netMs)}`, `על ${fmtDuration(det.netMs)}`)}</Text>}</Text>
           )}
           {dayHols.length > 0 && (
             <View style={styles.holRow}>
               {dayHols.map(h => (
                 <View key={h.name} style={[styles.holChip, h.paid && { backgroundColor: C.sun }]}>
-                  <Text style={styles.holChipTxt}>{h.name}{h.paid ? ', paid holiday' : ''}</Text>
+                  <Text style={styles.holChipTxt}>{holName(h)}{h.paid ? tx(', paid holiday', ', חג בתשלום') : ''}</Text>
                 </View>
               ))}
             </View>
           )}
           {paidHol && s.jobs.filter(j => j.rate > 0 && j.holidayPay && !det.rows.some(r => r.job.id === j.id && r.holiday > 0) && !det.rows.some(r => r.job.id === j.id && r.shifts.length)).map(j => (
-            <Text key={j.id} style={styles.note}>{mk.job(j)}: no holiday pay. {holidayCheck(s, j, day).reason}</Text>
+            <Text key={j.id} style={styles.note}>{mk.job(j)}: {tx('no holiday pay.', 'אין דמי חג.')} {holidayCheck(s, j, day).reason}</Text>
           ))}
-          {det.rows.length === 0 && <Text style={styles.sub2}>No hours on this day yet. Add a shift below.</Text>}
+          {det.rows.length === 0 && <Text style={styles.sub2}>{tx('No hours on this day yet. Add a shift below.', 'אין עדיין שעות ביום הזה. אפשר להוסיף משמרת למטה.')}</Text>}
 
           {det.rows.map(r => {
             const custom = typeof s.breaks[dayKeyOf(day, r.job.id)] === 'number';
@@ -917,53 +971,60 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
                 <View style={styles.jobBlockHead}>
                   <View style={[styles.chipDot, { backgroundColor: r.job.color }]} />
                   <Text style={styles.jobBlockName}>{mk.job(r.job)}</Text>
-                  {r.job.rate > 0 && <Text style={styles.jobBlockPay}>{mk.money(r.pay, 'Pay')}</Text>}
-                  <InfoBtn open={open} onPress={() => setInfo({ ...info, [r.job.id]: !open })} label={`Pay details for ${mk.job(r.job)}`} />
+                  {r.job.rate > 0 && <Text style={styles.jobBlockPay}>{mk.money(r.pay, tx('Pay', 'שכר'))}</Text>}
+                  <InfoBtn open={open} onPress={() => setInfo({ ...info, [r.job.id]: !open })} label={tx(`Pay details for ${mk.job(r.job)}`, `פירוט השכר ב${mk.job(r.job)}`)} />
                 </View>
                 {r.shifts.map(x => (
                   <View key={x.id} style={styles.shiftWrap}>
                     <View style={styles.shiftRow}>
                       <Text style={styles.shiftTxt}>
-                        {hhmm(x.start)} to {x.end ? hhmm(x.end) : 'now'}
+                        {tx(`${hhmm(x.start)} to ${x.end ? hhmm(x.end) : 'now'}`, `${hhmm(x.start)} עד ${x.end ? hhmm(x.end) : 'עכשיו'}`)}
                         {x.end && dayKey(new Date(x.end)) !== day ? ' (+1)' : ''}
                       </Text>
-                      <Text style={styles.shiftDur}>{mk.dur(shiftMs(x, now), 'Length')}</Text>
-                      <Pressable onPress={() => s.commitShifts(s.shifts.filter(q => q.id !== x.id))} hitSlop={10}
-                        accessibilityLabel={`Delete shift ${hhmm(x.start)}`}>
-                        <Text style={styles.del}>Delete</Text>
-                      </Pressable>
+                      <Text style={styles.shiftDur}>{mk.dur(shiftMs(x, now), tx('Length', 'משך'))}</Text>
+                      {confirmDel !== x.id && (
+                        <Pressable onPress={() => { tap(); setConfirmDel(x.id); }} hitSlop={10}
+                          accessibilityLabel={tx(`Delete shift ${hhmm(x.start)}`, `מחק משמרת ${hhmm(x.start)}`)}>
+                          <Text style={styles.del}>{tx('Delete', 'מחק')}</Text>
+                        </Pressable>
+                      )}
                     </View>
+                    {confirmDel === x.id && (
+                      <ConfirmDelete what={tx(`Delete the ${hhmm(x.start)} shift?`, `למחוק את המשמרת של ${hhmm(x.start)}?`)}
+                        onYes={() => { s.commitShifts(s.shifts.filter(q => q.id !== x.id)); setConfirmDel(null); }}
+                        onNo={() => setConfirmDel(null)} />
+                    )}
                     <NoteField key={x.id} initial={x.note ?? ''} onChange={v => saveNote(x.id, v)} />
                   </View>
                 ))}
                 {!!r.off && (
                   <Text style={styles.offLine}>
                     {r.off === 'vacation'
-                      ? `🌴 Vacation day${mk.on ? '' : r.offHours ? `: your average day, ${fmtDuration(r.offHours * 3600000)}, at ${money(r.job.rate)} an hour` : ''}`
-                      : `🤒 Sick day ${r.sickDay}: ${r.offFrac === 0 ? 'the first day of an illness is unpaid by law' : r.offFrac === 0.5 ? 'half pay by law' : 'full pay'}`}
+                      ? `🌴 ${tx('Vacation day', 'יום חופשה')}${mk.on ? '' : r.offHours ? tx(`: your average day, ${fmtDuration(r.offHours * 3600000)}, at ${money(r.job.rate)} an hour`, `: היום הממוצע שלך, ${fmtDuration(r.offHours * 3600000)}, לפי ${money(r.job.rate)} לשעה`) : ''}`
+                      : `🤒 ${tx('Sick day', 'יום מחלה')} ${r.sickDay}: ${r.offFrac === 0 ? tx('the first day of an illness is unpaid by law', 'לפי החוק היום הראשון של מחלה לא משולם') : r.offFrac === 0.5 ? tx('half pay by law', 'חצי תשלום לפי החוק') : tx('full pay', 'תשלום מלא')}`}
                   </Text>
                 )}
                 {!!r.off && !r.offHours && (
-                  <Text style={styles.note}>There are no shifts in the 3 months before this day to work out an average day, so it shows ₪0.</Text>
+                  <Text style={styles.note}>{tx('There are no shifts in the 3 months before this day to work out an average day, so it shows ₪0.', 'אין משמרות ב-3 החודשים שלפני היום הזה כדי לחשב יום ממוצע, ולכן מוצג ₪0.')}</Text>
                 )}
                 {r.shifts.length > 0 && (
                   <View style={styles.breakRow}>
-                    <Text style={styles.breakLbl}>Break</Text>
+                    <Text style={styles.breakLbl}>{tx('Break', 'הפסקה')}</Text>
                     <TextInput value={String(r.breakMin)} onChangeText={v => setBreak(r.job, v)} keyboardType="number-pad"
-                      style={styles.breakInput} accessibilityLabel={`Break minutes for ${mk.job(r.job)}`} selectTextOnFocus />
-                    <Text style={styles.breakLbl}>min</Text>
+                      style={styles.breakInput} accessibilityLabel={tx(`Break minutes for ${mk.job(r.job)}`, `דקות הפסקה ב${mk.job(r.job)}`)} selectTextOnFocus />
+                    <Text style={styles.breakLbl}>{tx('min', 'דק׳')}</Text>
                     <View style={{ flex: 1 }} />
                     {custom
-                      ? <Pressable onPress={() => setBreak(r.job, '')} hitSlop={8}><Text style={styles.link}>Use default ({r.job.breakMin}m)</Text></Pressable>
-                      : <Text style={styles.breakHint}>default</Text>}
+                      ? <Pressable onPress={() => setBreak(r.job, '')} hitSlop={8}><Text style={styles.link}>{tx(`Use default (${r.job.breakMin}m)`, `ברירת מחדל (${r.job.breakMin} ד׳)`)}</Text></Pressable>
+                      : <Text style={styles.breakHint}>{tx('default', 'ברירת מחדל')}</Text>}
                   </View>
                 )}
                 {r.job.tips && <TipsField key={`${day}${r.job.id}`} initial={r.tips} onChange={v => setTips(r.job, v)} name={mk.job(r.job)} />}
-                {r.shifts.length > 0 && <Text style={styles.netLine}>{mk.on ? 'Time worked after the break is hidden' : `Worked ${fmtDuration(r.netMs)} after the break`}</Text>}
-                {r.travel > 0 && <Text style={styles.netLine}>{mk.on ? 'Travel pay included' : `Travel pay ${money(r.travel)} included`}</Text>}
+                {r.shifts.length > 0 && <Text style={styles.netLine}>{mk.on ? tx('Time worked after the break is hidden', 'זמן העבודה אחרי ההפסקה מוסתר') : tx(`Worked ${fmtDuration(r.netMs)} after the break`, `עבדת ${fmtDuration(r.netMs)} אחרי ההפסקה`)}</Text>}
+                {r.travel > 0 && <Text style={styles.netLine}>{mk.on ? tx('Travel pay included', 'כולל דמי נסיעות') : tx(`Travel pay ${money(r.travel)} included`, `כולל דמי נסיעות ${money(r.travel)}`)}</Text>}
                 {r.holiday > 0 && (
                   <Text style={styles.netLine}>
-                    {mk.on ? `Holiday pay for ${r.holidayName}` : `Holiday pay for ${r.holidayName}: your average day, ${fmtDuration((r.holidayHours ?? 0) * 3600000)}, at ${money(r.job.rate)} an hour`}
+                    {mk.on ? tx(`Holiday pay for ${r.holidayName}`, `דמי חג על ${r.holidayName}`) : tx(`Holiday pay for ${r.holidayName}: your average day, ${fmtDuration((r.holidayHours ?? 0) * 3600000)}, at ${money(r.job.rate)} an hour`, `דמי חג על ${r.holidayName}: היום הממוצע שלך, ${fmtDuration((r.holidayHours ?? 0) * 3600000)}, לפי ${money(r.job.rate)} לשעה`)}
                   </Text>
                 )}
                 {open && <PayBreakdown r={r} day={day} mk={mk} />}
@@ -973,7 +1034,7 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
 
           {offJobs.length > 0 && (
             <>
-              <Text style={styles.label}>Day off</Text>
+              <Text style={styles.label}>{tx('Day off', 'יום היעדרות')}</Text>
               {offJobs.map(j => {
                 const cur = s.off[dayKeyOf(day, j.id)];
                 return (
@@ -983,20 +1044,20 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
                       const on = cur === kind;
                       return (
                         <Pressable key={kind} onPress={() => setOff(j, on ? null : kind)} accessibilityRole="radio" accessibilityState={{ selected: on }}
-                          accessibilityLabel={`${kind === 'vacation' ? 'Vacation' : 'Sick day'}${s.jobs.length > 1 ? ` at ${mk.job(j)}` : ''}`}
+                          accessibilityLabel={`${kind === 'vacation' ? tx('Vacation', 'חופשה') : tx('Sick day', 'יום מחלה')}${s.jobs.length > 1 ? tx(` at ${mk.job(j)}`, ` ב${mk.job(j)}`) : ''}`}
                           style={[styles.offChip, on && { backgroundColor: kind === 'vacation' ? C.mint : C.coral }]}>
-                          <Text style={[styles.offChipTxt, on && kind === 'sick' && { color: C.white }]}>{kind === 'vacation' ? '🌴 Vacation' : '🤒 Sick'}</Text>
+                          <Text style={[styles.offChipTxt, on && kind === 'sick' && { color: C.white }]}>{kind === 'vacation' ? `🌴 ${tx('Vacation', 'חופשה')}` : `🤒 ${tx('Sick', 'מחלה')}`}</Text>
                         </Pressable>
                       );
                     })}
                   </View>
                 );
               })}
-              <Text style={styles.note}>Paid at your average day in the 3 months before. Sick days: nothing for the first day, half for the 2nd and 3rd, full from the 4th.</Text>
+              <Text style={styles.note}>{tx('Paid at your average day in the 3 months before. Sick days: nothing for the first day, half for the 2nd and 3rd, full from the 4th.', 'משולם לפי היום הממוצע שלך ב-3 החודשים שלפני. ימי מחלה: היום הראשון לא משולם, השני והשלישי בחצי, ומהרביעי מלא.')}</Text>
             </>
           )}
 
-          <Text style={styles.label}>Add a shift</Text>
+          <Text style={styles.label}>{tx('Add a shift', 'הוספת משמרת')}</Text>
           {s.jobs.length > 1 && (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
               {s.jobs.map(j => (
@@ -1010,32 +1071,49 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
             </View>
           )}
           <View style={styles.addRow}>
-            <TimeWheel label="In" h={times.ih} m={times.im} tint={C.sun}
+            <TimeWheel label={tx('In', 'כניסה')} h={times.ih} m={times.im} tint={C.sun}
               onChange={(h, mi) => { setTimes(t => ({ ...t, ih: h, im: mi })); setErr(''); }} />
-            <TimeWheel label="Out" h={times.oh} m={times.om} tint={C.lilac}
+            <TimeWheel label={tx('Out', 'יציאה')} h={times.oh} m={times.om} tint={C.lilac}
               onChange={(h, mi) => { setTimes(t => ({ ...t, oh: h, om: mi })); setErr(''); }} />
           </View>
           {span > 0 && (
             <View style={styles.spanRow}>
-              <Text style={styles.spanTxt}>{mk.on ? 'Shift' : `${fmtDuration(span * 60000)} shift`}</Text>
-              {times.oh * 60 + times.om < times.ih * 60 + times.im && <Text style={styles.nextDay}>ends next day</Text>}
+              <Text style={styles.spanTxt}>{mk.on ? tx('Shift', 'משמרת') : tx(`${fmtDuration(span * 60000)} shift`, `משמרת של ${fmtDuration(span * 60000)}`)}</Text>
+              {times.oh * 60 + times.om < times.ih * 60 + times.im && <Text style={styles.nextDay}>{tx('ends next day', 'נגמרת למחרת')}</Text>}
               {preview > 0 && !mk.on && <Text style={styles.spanPay}>+{money(preview)}</Text>}
             </View>
           )}
           {!!err && <Text style={styles.err}>{err}</Text>}
-          <Pressable onPress={add} style={[styles.btn, styles.lift]}><Text style={styles.btnTxt}>Add shift</Text></Pressable>
-          <Pressable onPress={close} style={{ padding: 14 }}><Text style={styles.close}>Done</Text></Pressable>
+          <Pressable onPress={add} style={[styles.btn, styles.lift]}><Text style={styles.btnTxt}>{tx('Add shift', 'הוסף משמרת')}</Text></Pressable>
+          <Pressable onPress={close} style={{ padding: 14 }}><Text style={styles.close}>{tx('Done', 'סיום')}</Text></Pressable>
         </ScrollView>
       </View>
     </Modal>
   );
 }
 
+// Asks before anything is deleted: "Yes, I'm sure" deletes, "No, go back" keeps it.
+function ConfirmDelete({ what, onYes, onNo }: { what: string; onYes: () => void; onNo: () => void }) {
+  return (
+    <View style={styles.confirm} accessibilityRole="alert">
+      <Text style={styles.confirmTxt}>{what}</Text>
+      <View style={styles.btnRow}>
+        <Pressable onPress={() => { thump(); onYes(); }} style={[styles.smallBtn, { backgroundColor: C.coral, flex: 1 }]} accessibilityRole="button">
+          <Text style={[styles.smallBtnTxt, { color: C.white }]}>{tx("Yes, I'm sure", 'כן, אני בטוח')}</Text>
+        </Pressable>
+        <Pressable onPress={() => { tap(); onNo(); }} style={[styles.smallBtn, { flex: 1 }]} accessibilityRole="button">
+          <Text style={styles.smallBtnTxt}>{tx('No, go back', 'לא, חזור')}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function NoteField({ initial, onChange }: { initial: string; onChange: (v: string) => void }) {
   const [v, setV] = useState(initial);
   return (
-    <TextInput value={v} onChangeText={t => { setV(t); onChange(t); }} placeholder="Add a note" placeholderTextColor={C.soft}
-      style={styles.noteInput} accessibilityLabel="Note for this shift" maxLength={140} />
+    <TextInput value={v} onChangeText={t => { setV(t); onChange(t); }} placeholder={tx('Add a note', 'הוסף הערה')} placeholderTextColor={C.soft}
+      style={styles.noteInput} accessibilityLabel={tx('Note for this shift', 'הערה למשמרת')} maxLength={140} />
   );
 }
 
@@ -1043,11 +1121,11 @@ function TipsField({ initial, onChange, name }: { initial: number; onChange: (v:
   const [v, setV] = useState(initial ? String(initial) : '');
   return (
     <View style={styles.breakRow}>
-      <Text style={styles.breakLbl}>Tips</Text>
+      <Text style={styles.breakLbl}>{tx('Tips', 'טיפים')}</Text>
       <View style={{ flex: 1 }} />
       <Text style={styles.breakLbl}>₪</Text>
       <TextInput value={v} onChangeText={t => { setV(t); onChange(t); }} keyboardType="decimal-pad" placeholder="0"
-        placeholderTextColor={C.soft} style={[styles.breakInput, { width: 84 }]} accessibilityLabel={`Tips at ${name}`} />
+        placeholderTextColor={C.soft} style={[styles.breakInput, { width: 84 }]} accessibilityLabel={tx(`Tips at ${name}`, `טיפים ב${name}`)} />
     </View>
   );
 }
@@ -1105,7 +1183,7 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
   };
   const addJob = () => {
     tap();
-    s.commitJobs([...s.jobs, newJob(uid(), `Job ${s.jobs.length + 1}`, JOB_COLORS[s.jobs.length % JOB_COLORS.length])]);
+    s.commitJobs([...s.jobs, newJob(uid(), tx(`Job ${s.jobs.length + 1}`, `עבודה ${s.jobs.length + 1}`), JOB_COLORS[s.jobs.length % JOB_COLORS.length])]);
   };
   const saveTime = (v: string) => {
     setTime(v);
@@ -1119,7 +1197,7 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
     const how = await saveBackup();
     if (!how) return;
     set({ lastBackup: new Date().toISOString() });
-    setMsg(how === 'shared' ? 'Backup saved. Keep the file in Files or send it to yourself.' : 'Backup file downloaded.');
+    setMsg(how === 'shared' ? tx('Backup saved. Keep the file in Files or send it to yourself.', 'הגיבוי נשמר. שמור את הקובץ בקבצים או שלח אותו לעצמך.') : tx('Backup file downloaded.', 'קובץ הגיבוי ירד.'));
   };
   const pick = async () => {
     setMsg('');
@@ -1134,65 +1212,67 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
     const r = readBackup(restore.text);
     if (!r.ok) return;
     await restoreBackup(r.file); await s.reload();
-    setRestore(null); setMsg(`Restored ${r.shifts} shifts.`); cheer();
+    setRestore(null); setMsg(tx(`Restored ${r.shifts} shifts.`, `שוחזרו ${r.shifts} משמרות.`)); cheer();
   };
   const rest = nextRest(now);
   const lastBackup = s.settings.lastBackup;
 
   return (
     <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
-      <Text style={styles.monthTitle} accessibilityRole="header">Your jobs</Text>
+      <Text style={styles.monthTitle} accessibilityRole="header">{tx('Your jobs', 'העבודות שלך')}</Text>
       {s.jobs.map(j => (
         <JobCard key={j.id} job={j} canDelete={s.jobs.length > 1}
           shiftCount={s.shifts.filter(x => x.jobId === j.id).length} onChange={update} onDelete={remove} />
       ))}
-      <Pressable onPress={addJob} style={styles.addJob}><Text style={styles.addJobTxt}>+ Add a job</Text></Pressable>
+      <Pressable onPress={addJob} style={styles.addJob}><Text style={styles.addJobTxt}>{tx('+ Add a job', '+ הוסף עבודה')}</Text></Pressable>
 
-      <Section title="Monthly goal">
-        <NumField key={`goal${s.settings.goal}`} label="Goal for the month" value={s.settings.goal} suffix="₪" width={110}
+      <Section title={tx('Monthly goal', 'יעד חודשי')}>
+        <NumField key={`goal${s.settings.goal}`} label={tx('Goal for the month', 'היעד לחודש')} value={s.settings.goal} suffix="₪" width={110}
           onValue={n => set({ goal: Math.max(0, Math.round(n)) })} />
-        <Text style={styles.toggleHint}>Counts pay and tips before tax. Leave it at 0 to hide the goal.</Text>
+        <Text style={styles.toggleHint}>{tx('Counts pay and tips before tax. Leave it at 0 to hide the goal.', 'נספרים שכר וטיפים לפני מס. השאר 0 כדי להסתיר את היעד.')}</Text>
       </Section>
 
-      <Section title="After-tax estimate">
-        <NumField label="Credit points" value={s.settings.points} decimal onValue={n => set({ points: n })} />
-        <Toggle label="Discharged soldier: 2 more points" value={s.settings.soldier} onValue={v => set({ soldier: v })}
-          hint={`${monthName(s.settings.soldierFrom)} to ${monthName(s.settings.soldierTo)}: the 36 months after a full mandatory service. They stop counting after ${monthName(s.settings.soldierTo)}.`} />
-        <NumField label="Pension from your pay" value={s.settings.pension} suffix="%" decimal onValue={n => set({ pension: Math.min(10, Math.max(0, n)) })} />
-        <Text style={styles.toggleHint}>Pension usually starts after 6 months at a job. When it shows on your payslip, set it to 6%.</Text>
+      <Section title={tx('After-tax estimate', 'הערכה אחרי מס')}>
+        <NumField label={tx('Credit points', 'נקודות זיכוי')} value={s.settings.points} decimal onValue={n => set({ points: n })} />
+        <Toggle label={tx('Discharged soldier: 2 more points', 'חייל משוחרר: עוד 2 נקודות')} value={s.settings.soldier} onValue={v => set({ soldier: v })}
+          hint={tx(`${monthName(s.settings.soldierFrom)} to ${monthName(s.settings.soldierTo)}: the 36 months after a full mandatory service. They stop counting after ${monthName(s.settings.soldierTo)}.`,
+            `${monthName(s.settings.soldierFrom)} עד ${monthName(s.settings.soldierTo)}: 36 החודשים שאחרי שירות חובה מלא. הן מפסיקות להיספר אחרי ${monthName(s.settings.soldierTo)}.`)} />
+        <NumField label={tx('Pension from your pay', 'פנסיה מהשכר')} value={s.settings.pension} suffix="%" decimal onValue={n => set({ pension: Math.min(10, Math.max(0, n)) })} />
+        <Text style={styles.toggleHint}>{tx('Pension usually starts after 6 months at a job. When it shows on your payslip, set it to 6%.', 'פנסיה מתחילה בדרך כלל אחרי 6 חודשים בעבודה. כשהיא תופיע בתלוש, הגדר 6%.')}</Text>
       </Section>
 
-      <Section title="Shabbat and holidays">
+      <Section title={tx('Shabbat and holidays', 'שבתות וחגים')}>
         <Text style={styles.toggleHint}>
-          {PLACE}: candle lighting 18 minutes before sunset, Havdalah at nightfall. The phone works the times out with Hebcal,
-          the same calculation hebcal.com uses, so they work offline and never need refreshing.
+          {tx(`${place()}: candle lighting 18 minutes before sunset, Havdalah at nightfall. The phone works the times out with Hebcal, the same calculation hebcal.com uses, so they work offline and never need refreshing.`,
+            `${place()}: הדלקת נרות 18 דקות לפני השקיעה, הבדלה בצאת הכוכבים. הטלפון מחשב את הזמנים עם Hebcal, אותו חישוב של hebcal.com, ולכן הם עובדים גם בלי אינטרנט ולא צריך לרענן אותם.`)}
         </Text>
         {rest && (
           <Text style={styles.restNext}>
-            {rest.start <= now ? `${rest.title} now, until ${dayLabel(rest.end)}` : `Next: ${rest.title}, ${dayLabel(rest.start)} to ${dayLabel(rest.end)}`}
+            {rest.start <= now ? tx(`${restTitle(rest)} now, until ${dayLabel(rest.end)}`, `${restTitle(rest)} עכשיו, עד ${dayLabel(rest.end)}`)
+              : tx(`Next: ${restTitle(rest)}, ${dayLabel(rest.start)} to ${dayLabel(rest.end)}`, `הבא: ${restTitle(rest)}, מ${dayLabel(rest.start)} עד ${dayLabel(rest.end)}`)}
           </Text>
         )}
       </Section>
 
       {canBackup && (
-        <Section title="Backup">
+        <Section title={tx('Backup', 'גיבוי')}>
           <Text style={styles.toggleHint}>
-            Your hours are saved only on this phone. {lastBackup ? `Last backup: ${new Date(lastBackup).toLocaleDateString('en-GB')}.` : 'No backup yet.'}
+            {tx('Your hours are saved only on this phone. ', 'השעות שמורות רק בטלפון הזה. ')}{lastBackup ? tx(`Last backup: ${new Date(lastBackup).toLocaleDateString('en-GB')}.`, `גיבוי אחרון: ${new Date(lastBackup).toLocaleDateString('en-GB')}.`) : tx('No backup yet.', 'עוד אין גיבוי.')}
           </Text>
           <View style={styles.btnRow}>
             <Pressable onPress={doBackup} style={[styles.smallBtn, { backgroundColor: C.ink, flex: 1 }]}>
-              <Text style={[styles.smallBtnTxt, { color: C.sun }]}>Save backup</Text>
+              <Text style={[styles.smallBtnTxt, { color: C.sun }]}>{tx('Save backup', 'שמור גיבוי')}</Text>
             </Pressable>
-            <Pressable onPress={pick} style={[styles.smallBtn, { flex: 1 }]}><Text style={styles.smallBtnTxt}>Restore</Text></Pressable>
+            <Pressable onPress={pick} style={[styles.smallBtn, { flex: 1 }]}><Text style={styles.smallBtnTxt}>{tx('Restore', 'שחזר')}</Text></Pressable>
           </View>
           {restore && (
             <View style={[styles.alert, { backgroundColor: C.lilac }]}>
-              <Text style={styles.alertTxt}>This replaces everything in the app with the backup ({restore.shifts} shifts).</Text>
+              <Text style={styles.alertTxt}>{tx(`This replaces everything in the app with the backup (${restore.shifts} shifts).`, `הפעולה מחליפה את כל מה שבאפליקציה בגיבוי (${restore.shifts} משמרות).`)}</Text>
               <View style={styles.btnRow}>
                 <Pressable onPress={doRestore} style={[styles.smallBtn, { backgroundColor: C.coral }]}>
-                  <Text style={[styles.smallBtnTxt, { color: C.white }]}>Replace my data</Text>
+                  <Text style={[styles.smallBtnTxt, { color: C.white }]}>{tx('Replace my data', 'החלף את הנתונים')}</Text>
                 </Pressable>
-                <Pressable onPress={() => setRestore(null)} style={styles.smallBtn}><Text style={styles.smallBtnTxt}>Cancel</Text></Pressable>
+                <Pressable onPress={() => setRestore(null)} style={styles.smallBtn}><Text style={styles.smallBtnTxt}>{tx('Cancel', 'ביטול')}</Text></Pressable>
               </View>
             </View>
           )}
@@ -1202,17 +1282,17 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
 
       {!NATIVE && <NotifySection s={s} now={now} />}
 
-      <Text style={styles.label}>Your name</Text>
-      <TextInput value={s.settings.name} onChangeText={v => set({ name: v })} style={styles.field} accessibilityLabel="Your name" />
+      <Text style={styles.label}>{tx('Your name', 'השם שלך')}</Text>
+      <TextInput value={s.settings.name} onChangeText={v => set({ name: v })} style={styles.field} accessibilityLabel={tx('Your name', 'השם שלך')} />
 
       {NATIVE && (
         <>
           <View style={styles.switchRow}>
-            <Text style={styles.switchTxt}>Morning message (Sun to Thu)</Text>
+            <Text style={styles.switchTxt}>{tx('Morning message (Sun to Thu)', 'הודעת בוקר (א׳ עד ה׳)')}</Text>
             <Switch value={s.settings.remind} trackColor={{ true: C.mint }}
               onValueChange={v => { const next = { ...s.settings, remind: v }; s.commitSettings(next); scheduleMorning(next).catch(() => {}); }} />
           </View>
-          <Text style={styles.label}>Message time (24-hour)</Text>
+          <Text style={styles.label}>{tx('Message time (24-hour)', 'שעת ההודעה (24 שעות)')}</Text>
           <TextInput value={time} onChangeText={saveTime} style={styles.field} keyboardType="numbers-and-punctuation" />
         </>
       )}
@@ -1233,7 +1313,7 @@ function NotifySection({ s, now }: { s: Store; now: number }) {
       const t = await enablePush(token);
       s.commitSettings({ ...s.settings, pushToken: t });
       await sendTest(t);
-      setMsg({ ok: true, text: 'Notifications are on. A test message is on its way.' }); cheer();
+      setMsg({ ok: true, text: tx('Notifications are on. A test message is on its way.', 'ההתראות פעילות. הודעת בדיקה בדרך.') }); cheer();
     } catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
     setBusy(false);
   };
@@ -1242,7 +1322,7 @@ function NotifySection({ s, now }: { s: Store; now: number }) {
     setBusy(true); setMsg(null);
     try {
       const r = await sendTest(token);
-      setMsg(r.ok ? { ok: true, text: 'Test sent. It should arrive in a few seconds.' } : { ok: false, text: 'Apple turned the test down. Turn notifications off and on again.' });
+      setMsg(r.ok ? { ok: true, text: tx('Test sent. It should arrive in a few seconds.', 'הבדיקה נשלחה. היא אמורה להגיע בעוד כמה שניות.') } : { ok: false, text: tx('Apple turned the test down. Turn notifications off and on again.', 'אפל דחתה את הבדיקה. כבה את ההתראות והפעל אותן שוב.') });
     } catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
     setBusy(false);
   };
@@ -1250,26 +1330,26 @@ function NotifySection({ s, now }: { s: Store; now: number }) {
     if (!token) return;
     setBusy(true); await disablePush(token);
     s.commitSettings({ ...s.settings, pushToken: null });
-    setMsg({ ok: true, text: 'Notifications are off.' }); setBusy(false);
+    setMsg({ ok: true, text: tx('Notifications are off.', 'ההתראות כבויות.') }); setBusy(false);
   };
 
   let body: React.ReactNode;
   if (!PUSH_URL) {
-    body = <Text style={styles.toggleHint}>Almost ready: the notification server isn't connected yet.</Text>;
+    body = <Text style={styles.toggleHint}>{tx('Almost ready: the notification server isn\'t connected yet.', 'כמעט מוכן: שרת ההתראות עוד לא מחובר.')}</Text>;
   } else if (!pushSupported() || !fromHomeScreen()) {
-    body = <Text style={styles.toggleHint}>Open Clock In from its Home Screen icon to turn on notifications.</Text>;
+    body = <Text style={styles.toggleHint}>{tx('Open Clock In from its Home Screen icon to turn on notifications.', 'כדי להפעיל התראות, פתח את Clock In מהסמל שלו במסך הבית.')}</Text>;
   } else if (token) {
     body = (
       <>
         <Text style={styles.toggleHint}>
-          On. Your iPhone gets a notification at every thousand this month, when you reach your goal, and if you're still clocked in after 12 hours, even when the app is closed.
+          {tx('On. Your iPhone gets a notification at every thousand this month, when you reach your goal, and if you\'re still clocked in after 12 hours, even when the app is closed.', 'פעיל. האייפון יקבל התראה בכל אלף החודש, כשתגיע ליעד, ואם תהיה עדיין במשמרת אחרי 12 שעות, גם כשהאפליקציה סגורה.')}
         </Text>
-        {next && <Text style={styles.restNext}>Next: {next.id === 'goal' ? 'your goal' : next.id === 'forgot' ? 'the 12-hour check' : s.settings.privacy ? 'a new milestone' : `₪${next.id.slice(1)},000`}, {dayLabel(next.at)}</Text>}
+        {next && <Text style={styles.restNext}>{tx('Next: ', 'הבאה: ')}{next.id === 'goal' ? tx('your goal', 'היעד שלך') : next.id === 'forgot' ? tx('the 12-hour check', 'בדיקת 12 השעות') : s.settings.privacy ? tx('a new milestone', 'אבן דרך חדשה') : `₪${next.id.slice(1)},000`}, {dayLabel(next.at)}</Text>}
         <View style={styles.btnRow}>
           <Pressable onPress={test} disabled={busy} style={[styles.smallBtn, { backgroundColor: C.ink, flex: 1 }]}>
-            <Text style={[styles.smallBtnTxt, { color: C.sun }]}>Send a test</Text>
+            <Text style={[styles.smallBtnTxt, { color: C.sun }]}>{tx('Send a test', 'שלח בדיקה')}</Text>
           </Pressable>
-          <Pressable onPress={turnOff} disabled={busy} style={[styles.smallBtn, { flex: 1 }]}><Text style={styles.smallBtnTxt}>Turn off</Text></Pressable>
+          <Pressable onPress={turnOff} disabled={busy} style={[styles.smallBtn, { flex: 1 }]}><Text style={styles.smallBtnTxt}>{tx('Turn off', 'כבה')}</Text></Pressable>
         </View>
       </>
     );
@@ -1278,17 +1358,17 @@ function NotifySection({ s, now }: { s: Store; now: number }) {
       <>
         <Text style={styles.toggleHint}>
           {perm === 'denied'
-            ? 'Notifications are blocked. Turn them on in iPhone Settings, Notifications, Clock In, then tap below.'
-            : 'Get a notification at every thousand this month, when you reach your goal, and if you forget to clock out, even when the app is closed.'}
+            ? tx('Notifications are blocked. Turn them on in iPhone Settings, Notifications, Clock In, then tap below.', 'ההתראות חסומות. הפעל אותן בהגדרות האייפון, תחת עדכונים, Clock In, ואז לחץ למטה.')
+            : tx('Get a notification at every thousand this month, when you reach your goal, and if you forget to clock out, even when the app is closed.', 'קבל התראה בכל אלף החודש, כשתגיע ליעד, ואם תשכח לצאת מהמשמרת, גם כשהאפליקציה סגורה.')}
         </Text>
         <Pressable onPress={turnOn} disabled={busy} style={[styles.btn, styles.lift, busy && { opacity: 0.6 }]}>
-          <Text style={styles.btnTxt}>{busy ? 'Turning on...' : 'Turn on notifications'}</Text>
+          <Text style={styles.btnTxt}>{busy ? tx('Turning on...', 'מפעיל...') : tx('Turn on notifications', 'הפעל התראות')}</Text>
         </Pressable>
       </>
     );
   }
   return (
-    <Section title="Notifications">
+    <Section title={tx('Notifications', 'התראות')}>
       {body}
       {msg && <Text style={[styles.okMsg, !msg.ok && { color: C.coral }]}>{msg.text}</Text>}
     </Section>
@@ -1311,12 +1391,12 @@ function StartField({ job, onChange }: { job: Job; onChange: (j: Job) => void })
   return (
     <>
       <View style={styles.toggleRow}>
-        <Text style={styles.toggleTxt}>Started on</Text>
-        <TextInput value={v} onChangeText={save} placeholder="DD/MM/YYYY" placeholderTextColor={C.soft}
-          keyboardType="numbers-and-punctuation" style={[styles.fieldSm, { width: 150, textAlign: 'center' }]} accessibilityLabel={`Start date at ${job.name}`} />
+        <Text style={styles.toggleTxt}>{tx('Started on', 'תאריך התחלה')}</Text>
+        <TextInput value={v} onChangeText={save} placeholder={tx('DD/MM/YYYY', 'יי/חח/שששש')} placeholderTextColor={C.soft}
+          keyboardType="numbers-and-punctuation" style={[styles.fieldSm, { width: 150, textAlign: 'center' }]} accessibilityLabel={tx(`Start date at ${job.name}`, `תאריך התחלה ב${job.name}`)} />
       </View>
       <Text style={[styles.toggleHint, bad && { color: C.coral }]}>
-        {bad ? 'Write the date like 15/07/2026.' : 'Counts the 3 months before holiday pay starts.'}
+        {bad ? tx('Write the date like 15/07/2026.', 'כתוב את התאריך כך: 15/07/2026.') : tx('Counts the 3 months before holiday pay starts.', 'ממנו נספרים 3 החודשים עד שמתחילים דמי חגים.')}
       </Text>
     </>
   );
@@ -1337,22 +1417,22 @@ function BalanceFields({ job, onChange }: { job: Job; onChange: (j: Job) => void
   };
   return (
     <>
-      <Text style={[styles.fieldLbl, { marginTop: 10 }]}>From your latest payslip</Text>
+      <Text style={[styles.fieldLbl, { marginTop: 10 }]}>{tx('From your latest payslip', 'מהתלוש האחרון שלך')}</Text>
       <View style={styles.toggleRow}>
-        <Text style={styles.toggleTxt}>Payslip month</Text>
-        <TextInput value={v} onChangeText={save} placeholder="MM/YYYY" placeholderTextColor={C.soft}
-          keyboardType="numbers-and-punctuation" style={[styles.fieldSm, { width: 130, textAlign: 'center' }]} accessibilityLabel="Payslip month" />
+        <Text style={styles.toggleTxt}>{tx('Payslip month', 'חודש התלוש')}</Text>
+        <TextInput value={v} onChangeText={save} placeholder={tx('MM/YYYY', 'חח/שששש')} placeholderTextColor={C.soft}
+          keyboardType="numbers-and-punctuation" style={[styles.fieldSm, { width: 130, textAlign: 'center' }]} accessibilityLabel={tx('Payslip month', 'חודש התלוש')} />
       </View>
       {!!job.balanceFrom && (
         <>
-          <NumField label="Vacation days left" value={job.vacLeft} suffix="days" decimal onValue={n => onChange({ ...job, vacLeft: n })} />
-          <NumField label="Sick days left" value={job.sickLeft} suffix="days" decimal onValue={n => onChange({ ...job, sickLeft: Math.max(0, n) })} />
+          <NumField label={tx('Vacation days left', 'ימי חופשה שנשארו')} value={job.vacLeft} suffix={tx('days', 'ימים')} decimal onValue={n => onChange({ ...job, vacLeft: n })} />
+          <NumField label={tx('Sick days left', 'ימי מחלה שנשארו')} value={job.sickLeft} suffix={tx('days', 'ימים')} decimal onValue={n => onChange({ ...job, sickLeft: Math.max(0, n) })} />
         </>
       )}
       <Text style={[styles.toggleHint, bad && { color: C.coral }]}>
-        {bad ? 'Write the month like 11/2026.'
-          : job.balanceFrom ? 'The app adds what your hours earn after this payslip and takes off the days you mark.'
-            : 'Copy the vacation and sick balance from a payslip. Until then, the app estimates them from your start date.'}
+        {bad ? tx('Write the month like 11/2026.', 'כתוב את החודש כך: 11/2026.')
+          : job.balanceFrom ? tx('The app adds what your hours earn after this payslip and takes off the days you mark.', 'האפליקציה מוסיפה את מה שהשעות שלך צוברות אחרי התלוש הזה, ומורידה את הימים שאתה מסמן.')
+            : tx('Copy the vacation and sick balance from a payslip. Until then, the app estimates them from your start date.', 'העתק את יתרת החופשה והמחלה מהתלוש. עד אז האפליקציה מעריכה אותן לפי תאריך ההתחלה.')}
       </Text>
     </>
   );
@@ -1368,60 +1448,61 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
     const i = JOB_COLORS.indexOf(job.color);
     onChange({ ...job, color: JOB_COLORS[(i + 1) % JOB_COLORS.length] });
   };
-  const rules = [job.overtime && 'overtime', job.shabbat && 'Shabbat 150%', job.travel > 0 && `travel ₪${job.travel}`, job.holidayPay && 'holiday pay', job.tips && 'tips', !job.payslip && 'no payslip']
+  const rules = [job.overtime && tx('overtime', 'שעות נוספות'), job.shabbat && tx('Shabbat 150%', 'שבת 150%'), job.travel > 0 && tx(`travel ₪${job.travel}`, `נסיעות ₪${job.travel}`),
+    job.holidayPay && tx('holiday pay', 'דמי חגים'), job.tips && tx('tips', 'טיפים'), !job.payslip && tx('no payslip', 'בלי תלוש')]
     .filter(Boolean).join(', ');
   return (
     <View style={[styles.jobCard, styles.lift]}>
       <View style={styles.jobCardHead}>
-        <Pressable onPress={cycleColor} accessibilityLabel="Change job color" hitSlop={8}
+        <Pressable onPress={cycleColor} accessibilityLabel={tx('Change job color', 'שנה צבע עבודה')} hitSlop={8}
           style={[styles.colorBtn, { backgroundColor: job.color }]} />
         <TextInput value={job.name} onChangeText={v => onChange({ ...job, name: v })} style={styles.jobName}
-          placeholder="Job name" placeholderTextColor={C.soft} accessibilityLabel="Job name" />
+          placeholder={tx('Job name', 'שם העבודה')} placeholderTextColor={C.soft} accessibilityLabel={tx('Job name', 'שם העבודה')} />
       </View>
-      <NumField label="Hourly rate" value={job.rate} suffix="₪" decimal onValue={n => onChange({ ...job, rate: Math.max(0, n) })} />
-      <NumField label="Daily break" value={job.breakMin} suffix="min" onValue={n => onChange({ ...job, breakMin: Math.min(600, Math.max(0, Math.round(n))) })} />
+      <NumField label={tx('Hourly rate', 'שכר לשעה')} value={job.rate} suffix="₪" decimal onValue={n => onChange({ ...job, rate: Math.max(0, n) })} />
+      <NumField label={tx('Daily break', 'הפסקה יומית')} value={job.breakMin} suffix={tx('min', 'דק׳')} onValue={n => onChange({ ...job, breakMin: Math.min(600, Math.max(0, Math.round(n))) })} />
 
       <Pressable onPress={() => { tap(); setMore(!more); }} style={styles.moreRow} accessibilityRole="button" accessibilityState={{ expanded: more }}>
-        <Text style={styles.moreTxt}>{more ? 'Hide pay rules' : 'Pay rules'}</Text>
-        {!more && <Text style={styles.moreSub} numberOfLines={1}>{rules || 'none'}</Text>}
+        <Text style={styles.moreTxt}>{more ? tx('Hide pay rules', 'הסתר כללי שכר') : tx('Pay rules', 'כללי שכר')}</Text>
+        {!more && <Text style={styles.moreSub} numberOfLines={1}>{rules || tx('none', 'אין')}</Text>}
       </Pressable>
       {more && (
         <>
-          <Toggle label="Overtime by law" value={job.overtime} onValue={v => onChange({ ...job, overtime: v })}
-            hint="125% for the first 2 hours past a regular day, 150% after that." />
+          <Toggle label={tx('Overtime by law', 'שעות נוספות לפי החוק')} value={job.overtime} onValue={v => onChange({ ...job, overtime: v })}
+            hint={tx('125% for the first 2 hours past a regular day, 150% after that.', '125% לשעתיים הראשונות אחרי יום רגיל, ו-150% אחרי זה.')} />
           {job.overtime && (
             <>
-              <NumField label="Regular day" value={job.dayHours} suffix="h" decimal
+              <NumField label={tx('Regular day', 'יום רגיל')} value={job.dayHours} suffix={tx('h', 'שעות')} decimal
                 onValue={n => onChange({ ...job, dayHours: n > 0 ? Math.min(12, n) : 8.6 })} />
-              <Text style={styles.fieldLbl}>Short day (one hour less)</Text>
+              <Text style={styles.fieldLbl}>{tx('Short day (one hour less)', 'יום קצר (שעה פחות)')}</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                 {[null, 0, 1, 2, 3, 4, 5].map(d => {
                   const on = job.shortDay === d;
                   return (
                     <Pressable key={String(d)} onPress={() => { tap(); onChange({ ...job, shortDay: d }); }}
                       style={[styles.dayChip, on && { backgroundColor: C.ink }]} accessibilityRole="radio" accessibilityState={{ selected: on }}>
-                      <Text style={[styles.dayChipTxt, on && { color: C.sun }]}>{d === null ? 'None' : WEEKDAYS[d]}</Text>
+                      <Text style={[styles.dayChipTxt, on && { color: C.sun }]}>{d === null ? tx('None', 'אין') : dayShort(d)}</Text>
                     </Pressable>
                   );
                 })}
               </View>
-              <Text style={styles.toggleHint}>In a 5-day week a regular day is 8.6 hours, and one day a week is 7.6.</Text>
+              <Text style={styles.toggleHint}>{tx('In a 5-day week a regular day is 8.6 hours, and one day a week is 7.6.', 'בשבוע של 5 ימים יום רגיל הוא 8.6 שעות, ויום אחד בשבוע 7.6.')}</Text>
             </>
           )}
-          <Toggle label="Shabbat and holidays at 150%" value={job.shabbat} onValue={v => onChange({ ...job, shabbat: v })}
-            hint={`From candle lighting to Havdalah in ${PLACE}. Overtime then is 175%, then 200%.`} />
-          <NumField label="Travel per workday" value={job.travel} suffix="₪" decimal onValue={n => onChange({ ...job, travel: Math.max(0, Math.min(200, n)) })} />
-          <Text style={styles.toggleHint}>Up to ₪22.60 a day in 2026, by public transport fare. It's taxed like pay.</Text>
-          <Toggle label="Holiday pay" value={job.holidayPay} onValue={v => onChange({ ...job, holidayPay: v })}
-            hint="For the 9 holidays, when one falls on a usual workday, after 3 months at the job. Paid at your average day." />
-          <Text style={styles.fieldLbl}>Usual workdays</Text>
+          <Toggle label={tx('Shabbat and holidays at 150%', 'שבתות וחגים ב-150%')} value={job.shabbat} onValue={v => onChange({ ...job, shabbat: v })}
+            hint={tx(`From candle lighting to Havdalah in ${place()}. Overtime then is 175%, then 200%.`, `מהדלקת נרות עד הבדלה ב${place()}. שעות נוספות בזמן הזה ב-175%, ואחר כך 200%.`)} />
+          <NumField label={tx('Travel per workday', 'נסיעות ליום עבודה')} value={job.travel} suffix="₪" decimal onValue={n => onChange({ ...job, travel: Math.max(0, Math.min(200, n)) })} />
+          <Text style={styles.toggleHint}>{tx('Up to ₪22.60 a day in 2026, by public transport fare. It\'s taxed like pay.', 'עד ₪22.60 ליום ב-2026, לפי מחיר תחבורה ציבורית. יורד מזה מס כמו משכר.')}</Text>
+          <Toggle label={tx('Holiday pay', 'דמי חגים')} value={job.holidayPay} onValue={v => onChange({ ...job, holidayPay: v })}
+            hint={tx('For the 9 holidays, when one falls on a usual workday, after 3 months at the job. Paid at your average day.', 'על 9 ימי החג, כשחג נופל ביום עבודה רגיל, אחרי 3 חודשים בעבודה. משולם לפי היום הממוצע שלך.')} />
+          <Text style={styles.fieldLbl}>{tx('Usual workdays', 'ימי עבודה קבועים')}</Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
             {[0, 1, 2, 3, 4, 5, 6].map(d => {
               const on = job.workDays.includes(d);
               return (
                 <Pressable key={d} onPress={() => { tap(); onChange({ ...job, workDays: on ? job.workDays.filter(x => x !== d) : [...job.workDays, d].sort() }); }}
                   style={[styles.dayChip, on && { backgroundColor: C.ink }]} accessibilityRole="checkbox" accessibilityState={{ checked: on }}>
-                  <Text style={[styles.dayChipTxt, on && { color: C.sun }]}>{WEEKDAYS[d]}</Text>
+                  <Text style={[styles.dayChipTxt, on && { color: C.sun }]}>{dayShort(d)}</Text>
                 </Pressable>
               );
             })}
@@ -1429,24 +1510,26 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
           <StartField job={job} onChange={onChange} />
           {job.payslip && (
             <>
-              <NumField label="Vacation days a year" value={job.vacationYear} suffix="days" decimal
+              <NumField label={tx('Vacation days a year', 'ימי חופשה בשנה')} value={job.vacationYear} suffix={tx('days', 'ימים')} decimal
                 onValue={n => onChange({ ...job, vacationYear: n > 0 ? Math.min(40, n) : 12 })} />
-              <Text style={styles.toggleHint}>12 by law in the first 5 years of a 5-day week. Use your contract's number if it gives more.</Text>
+              <Text style={styles.toggleHint}>{tx('12 by law in the first 5 years of a 5-day week. Use your contract\'s number if it gives more.', '12 לפי החוק ב-5 השנים הראשונות בשבוע של 5 ימים. אם החוזה שלך נותן יותר, הזן את המספר מהחוזה.')}</Text>
               <BalanceFields job={job} onChange={onChange} />
             </>
           )}
-          <Toggle label="Tips" value={job.tips} onValue={v => onChange({ ...job, tips: v })} hint="Asks for tips when you clock out." />
-          <Toggle label="On a payslip" value={job.payslip} onValue={v => onChange({ ...job, payslip: v })}
-            hint="Turn off for cash pay. Then no tax comes off it in the after-tax estimate." />
+          <Toggle label={tx('Tips', 'טיפים')} value={job.tips} onValue={v => onChange({ ...job, tips: v })} hint={tx('Asks for tips when you clock out.', 'שואל על טיפים כשאתה יוצא מהמשמרת.')} />
+          <Toggle label={tx('On a payslip', 'בתלוש')} value={job.payslip} onValue={v => onChange({ ...job, payslip: v })}
+            hint={tx('Turn off for cash pay. Then no tax comes off it in the after-tax estimate.', 'כבה לתשלום במזומן. אז לא יורד ממנו מס בהערכה אחרי מס.')} />
         </>
       )}
-      {canDelete && (
-        <Pressable onPress={() => (confirm ? onDelete(job) : setConfirm(true))} hitSlop={8} style={{ marginTop: 12 }}>
-          <Text style={styles.del}>
-            {confirm ? `Tap again to delete this job${shiftCount ? ` and its ${shiftCount} shifts` : ''}` : 'Delete job'}
-          </Text>
+      {canDelete && (confirm ? (
+        <ConfirmDelete
+          what={tx(`Delete ${job.name || 'this job'}${shiftCount ? ` and its ${shiftCount} shifts` : ''}?`, `למחוק את ${job.name || 'העבודה הזאת'}${shiftCount ? ` ואת ${shiftCount} המשמרות שלה` : ''}?`)}
+          onYes={() => onDelete(job)} onNo={() => setConfirm(false)} />
+      ) : (
+        <Pressable onPress={() => { tap(); setConfirm(true); }} hitSlop={8} style={{ marginTop: 12 }} accessibilityRole="button">
+          <Text style={styles.del}>{tx('Delete job', 'מחק עבודה')}</Text>
         </Pressable>
-      )}
+      ))}
     </View>
   );
 }
@@ -1464,6 +1547,20 @@ const lift = {
 
 const styles = StyleSheet.create({
   lift,
+  topBtns: { alignItems: 'flex-end', gap: 8, marginTop: 8 },
+  langBtn: { flexDirection: 'row', borderRadius: 999, borderWidth: 2.5, borderColor: C.ink, backgroundColor: C.white, padding: 2 },
+  langOpt: { paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 },
+  langTxt: { fontFamily: F.black, fontSize: 13, color: C.ink },
+  sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  doneTop: { backgroundColor: C.sun, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 16, borderWidth: 2.5, shadowOffset: { width: 0, height: 3 } },
+  doneTopTxt: { fontFamily: F.black, fontSize: 16, color: C.ink },
+  confirm: { marginTop: 8, backgroundColor: '#FFF1F1', borderRadius: 14, borderWidth: 2, borderColor: C.coral, padding: 10 },
+  confirmTxt: { fontFamily: F.bold, fontSize: 14, color: C.ink },
+  boardHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingBottom: 2 },
+  boardCount: { fontFamily: F.bold, fontSize: 13, color: C.soft },
+  boardToggle: { width: 30, height: 30, borderRadius: 15, borderWidth: 2.5, borderColor: C.ink, alignItems: 'center', justifyContent: 'center', backgroundColor: C.sun },
+  boardToggleTxt: { fontFamily: F.black, fontSize: 18, color: C.ink, marginTop: -2 },
+  boardMore: { paddingTop: 6 },
   hello: { fontFamily: F.black, fontSize: 34, color: C.ink, lineHeight: 38, marginTop: 6 },
   helloRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   subBold: { fontFamily: F.black },
@@ -1559,7 +1656,7 @@ const styles = StyleSheet.create({
   line: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
   lineL: { fontFamily: F.bold, fontSize: 14, color: C.ink, flexShrink: 1 },
   lineM: { fontFamily: F.medium, fontSize: 13, color: C.soft, flex: 1, fontVariant: ['tabular-nums'] },
-  lineR: { fontFamily: F.black, fontSize: 14, color: C.ink, marginLeft: 'auto', fontVariant: ['tabular-nums'] },
+  lineR: { fontFamily: F.black, fontSize: 14, color: C.ink, marginStart: 'auto', fontVariant: ['tabular-nums'] },
   lineStrong: { fontSize: 16 },
   note: { fontFamily: F.regular, fontSize: 12.5, color: C.soft, lineHeight: 18, marginTop: 4 },
   jobLine: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
