@@ -1,4 +1,4 @@
-import { DayMap, Job, Shift } from './store';
+import { DayMap, Job, OffKind, OffMap, Shift } from './store';
 import { RestWindow, holidaysInMonth, restWindows } from './shabbat';
 import { dayKeyOf, shiftDay, shiftMs } from './time';
 
@@ -26,6 +26,11 @@ export type JobDay = {
   travel: number;                         // travel pay for the day
   holiday: number;                        // holiday pay for a paid holiday not worked
   holidayName?: string; holidayHours?: number;
+  off?: OffKind;                          // a vacation or sick day at this job
+  offPay: number;                         // what that day off pays
+  offHours?: number;                      // the average day it's paid on
+  offFrac?: number;                       // 1 for full pay, 0.5 or 0 on the first sick days
+  sickDay?: number;                       // which day of the illness, 1 = first
 };
 
 export function breakFor(breaks: DayMap, day: string, job: Job) {
@@ -41,7 +46,9 @@ export function regularMs(job: Job, day: string) {
   return Math.max(0, (job.dayHours - (job.shortDay === wd ? 1 : 0)) * H);
 }
 
-function jobDay(job: Job, list: Shift[], breakMin: number, tips: number, day: string, now: number, extra?: { holiday: number; name: string; hours: number }): JobDay {
+type OffDay = { kind: OffKind; amount: number; hours: number; frac: number; pos?: number };
+
+function jobDay(job: Job, list: Shift[], breakMin: number, tips: number, day: string, now: number, extra?: { holiday: number; name: string; hours: number }, off?: OffDay): JobDay {
   const segs = list.map(s => [new Date(s.start).getTime(), s.end ? new Date(s.end).getTime() : now] as const)
     .filter(([a, b]) => b > a).sort((p, q) => p[0] - q[0]);
   const grossMs = segs.reduce((a, [s, e]) => a + (e - s), 0);
@@ -80,9 +87,11 @@ function jobDay(job: Job, list: Shift[], breakMin: number, tips: number, day: st
   const wage = PARTS.reduce((s, p) => s + (parts[p.key] / H) * p.mult * job.rate, 0);
   const travel = segs.length ? job.travel : 0;
   const holiday = extra?.holiday ?? 0;
+  const offPay = off?.amount ?? 0;
   return {
     job, shifts: list, grossMs, breakMin, netMs, parts, wage, tips, travel, holiday,
-    holidayName: extra?.name, holidayHours: extra?.hours, pay: wage + tips + travel + holiday, regMs, windows,
+    holidayName: extra?.name, holidayHours: extra?.hours, pay: wage + tips + travel + holiday + offPay, regMs, windows,
+    off: off?.kind, offPay, offHours: off?.hours, offFrac: off?.frac, sickDay: off?.pos,
   };
 }
 
@@ -123,12 +132,37 @@ export function holidayCheck(c: Ctx, job: Job, day: string): HolidayCheck {
   return { ok: true, reason: '', amount: hours * job.rate, hours };
 }
 
+// Which day of an illness this is: sick days in a row, skipping days the job isn't usually worked.
+export function sickPosition(c: Ctx, job: Job, day: string) {
+  let pos = 1;
+  const [y, m, d] = day.split('-').map(Number);
+  for (let i = 1; i < 60; i++) {
+    const t = new Date(y, m - 1, d - i);
+    const k = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+    if (c.off?.[`${k}|${job.id}`] === 'sick') { pos++; continue; }
+    const worked = c.shifts.some(s => s.jobId === job.id && shiftDay(s) === k);
+    if (!worked && !job.workDays.includes(t.getDay())) continue;
+    break;
+  }
+  return pos;
+}
+
+// A vacation day pays the average day of the 3 months before it. A sick day too, by the Sick Pay Law:
+// nothing for the first day, half for the second and third, full from the fourth.
+export function offDay(c: Ctx, job: Job, day: string, kind: OffKind): OffDay {
+  const hours = averageDayHours(c, job, day);
+  if (kind === 'vacation') return { kind, hours, frac: 1, amount: hours * job.rate };
+  const pos = sickPosition(c, job, day);
+  const frac = pos === 1 ? 0 : pos <= 3 ? 0.5 : 1;
+  return { kind, hours, frac, pos, amount: hours * job.rate * frac };
+}
+
 function paidHoliday(day: string) {
   const [y, m] = day.split('-').map(Number);
   return holidaysInMonth(y, m - 1).find(h => h.date === day && h.paid);
 }
 
-export type Ctx = { shifts: Shift[]; jobs: Job[]; breaks: DayMap; tips: DayMap };
+export type Ctx = { shifts: Shift[]; jobs: Job[]; breaks: DayMap; tips: DayMap; off?: OffMap };
 
 // One day's numbers for every job worked that day. A shift belongs to the day it started.
 export function dayDetail(c: Ctx, day: string, now = Date.now()) {
@@ -140,8 +174,11 @@ export function dayDetail(c: Ctx, day: string, now = Date.now()) {
     // A paid holiday you didn't work at this job earns holiday pay. If you did work, Shabbat-and-holiday rates apply instead.
     const hc = hol && !list.length ? holidayCheck(c, job, day) : null;
     const extra = hc?.ok ? { holiday: hc.amount, name: hol!.name, hours: hc.hours } : undefined;
-    if (!list.length && !tips && !extra) continue;
-    rows.push(jobDay(job, list, list.length ? breakFor(c.breaks, day, job) : 0, tips, day, now, extra));
+    // A day off counts only when nothing else covers it: no shifts, and no holiday pay.
+    const kind = c.off?.[dayKeyOf(day, job.id)];
+    const off = kind && !list.length && !extra ? offDay(c, job, day, kind) : undefined;
+    if (!list.length && !tips && !extra && !off) continue;
+    rows.push(jobDay(job, list, list.length ? breakFor(c.breaks, day, job) : 0, tips, day, now, extra, off));
   }
   return {
     rows,
@@ -150,11 +187,12 @@ export function dayDetail(c: Ctx, day: string, now = Date.now()) {
     tips: rows.reduce((a, r) => a + r.tips, 0),
     travel: rows.reduce((a, r) => a + r.travel, 0),
     holiday: rows.reduce((a, r) => a + r.holiday, 0),
+    off: rows.reduce((a, r) => a + r.offPay, 0),
     pay: rows.reduce((a, r) => a + r.pay, 0),
   };
 }
 
-export type MonthJob = { job: Job; netMs: number; wage: number; tips: number; travel: number; holiday: number; days: number; parts: Record<PartKey, number> };
+export type MonthJob = { job: Job; netMs: number; wage: number; tips: number; travel: number; holiday: number; off: number; vacDays: number; sickDays: number; days: number; parts: Record<PartKey, number> };
 
 export function monthSummary(c: Ctx, year: number, month: number, now = Date.now()) {
   const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
@@ -162,15 +200,17 @@ export function monthSummary(c: Ctx, year: number, month: number, now = Date.now
   for (const s of c.shifts) { const k = shiftDay(s); if (k.startsWith(prefix)) days.add(k); }
   for (const k of Object.keys(c.tips)) { const d = k.split('|')[0]; if (d.startsWith(prefix) && c.tips[k]) days.add(d); }
   for (const h of holidaysInMonth(year, month)) if (h.paid) days.add(h.date);
+  for (const k of Object.keys(c.off ?? {})) { const d = k.split('|')[0]; if (d.startsWith(prefix)) days.add(d); }
   const perDay: Record<string, ReturnType<typeof dayDetail>> = {};
   const perJob: Record<string, MonthJob> = {};
-  for (const j of c.jobs) perJob[j.id] = { job: j, netMs: 0, wage: 0, tips: 0, travel: 0, holiday: 0, days: 0, parts: { reg: 0, ot125: 0, ot150: 0, rest: 0, rest175: 0, rest200: 0 } };
+  for (const j of c.jobs) perJob[j.id] = { job: j, netMs: 0, wage: 0, tips: 0, travel: 0, holiday: 0, off: 0, vacDays: 0, sickDays: 0, days: 0, parts: { reg: 0, ot125: 0, ot150: 0, rest: 0, rest175: 0, rest200: 0 } };
   for (const d of days) {
     const det = dayDetail(c, d, now);
     perDay[d] = det;
     for (const r of det.rows) {
       const pj = perJob[r.job.id];
       pj.netMs += r.netMs; pj.wage += r.wage; pj.tips += r.tips; pj.travel += r.travel; pj.holiday += r.holiday; pj.days += 1;
+      pj.off += r.offPay; if (r.off === 'vacation') pj.vacDays++; if (r.off === 'sick') pj.sickDays++;
       for (const p of PARTS) pj.parts[p.key] += r.parts[p.key];
     }
   }
@@ -183,7 +223,8 @@ export function monthSummary(c: Ctx, year: number, month: number, now = Date.now
     tips: list.reduce((a, p) => a + p.tips, 0),
     travel: list.reduce((a, p) => a + p.travel, 0),
     holiday: list.reduce((a, p) => a + p.holiday, 0),
-    pay: list.reduce((a, p) => a + p.wage + p.tips + p.travel + p.holiday, 0),
+    off: list.reduce((a, p) => a + p.off, 0),
+    pay: list.reduce((a, p) => a + p.wage + p.tips + p.travel + p.holiday + p.off, 0),
   };
 }
 

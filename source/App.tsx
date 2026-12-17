@@ -11,8 +11,8 @@ import {
 import { FrankRuhlLibre_500Medium } from '@expo-google-fonts/frank-ruhl-libre';
 import { C, F } from './src/theme';
 import {
-  Data, DayMap, Job, JOB_COLORS, Milestone, Settings, Shift, loadAll, newJob, saveBreaks, saveJobs, saveMilestones, saveSettings,
-  saveShifts, saveTips,
+  Data, DayMap, Job, JOB_COLORS, Milestone, OffKind, OffMap, Payslips, Settings, Shift, loadAll, newJob, saveBreaks, saveJobs,
+  saveMilestones, saveOff, savePayslips, saveSettings, saveShifts, saveTips,
 } from './src/store';
 import { Celebrate, Celebration } from './src/Celebrate';
 import { upcomingAlerts } from './src/alerts';
@@ -22,11 +22,12 @@ import {
 import {
   WEEKDAYS, dayKey, dayKeyOf, dayLabel, fmtClock, fmtDuration, hhmm, money, pad, shiftDay, shiftMs,
 } from './src/time';
-import { JobDay, PARTS, dayDetail, holidayCheck, monthSummary } from './src/pay';
+import { JobDay, MonthJob, PARTS, dayDetail, holidayCheck, monthSummary } from './src/pay';
 import { BoardItem, boardItems } from './src/board';
 import { netEstimate } from './src/tax';
 import { PLACE, holidaysInMonth, nextRest } from './src/shabbat';
-import { canBackup, pickBackup, readBackup, restoreBackup, saveBackup } from './src/backup';
+import { canBackup, pickBackup, readBackup, restoreBackup, saveBackup, shareFile } from './src/backup';
+import { makeMonthReport } from './src/report';
 import { scheduleMorning } from './src/notify';
 import { quoteOfDay } from './src/quotes';
 import { TimeWheel } from './src/Wheel';
@@ -52,6 +53,8 @@ type Store = Data & {
   commitSettings: (s: Settings) => void;
   commitBreaks: (b: DayMap) => void;
   commitTips: (t: DayMap) => void;
+  commitOff: (o: OffMap) => void;
+  commitPayslips: (p: Payslips) => void;
   reload: () => Promise<void>;
 };
 
@@ -131,6 +134,8 @@ function Root() {
     commitSettings: s => { setData(d => d && { ...d, settings: s }); saveSettings(s); },
     commitBreaks: b => { setData(d => d && { ...d, breaks: b }); saveBreaks(b); },
     commitTips: t => { setData(d => d && { ...d, tips: t }); saveTips(t); },
+    commitOff: o => { setData(d => d && { ...d, off: o }); saveOff(o); },
+    commitPayslips: p => { setData(d => d && { ...d, payslips: p }); savePayslips(p); },
     reload: async () => { setData(await loadAll()); },
   }, [data]);
 
@@ -256,7 +261,15 @@ function PayBreakdown({ r, day, mk }: { r: JobDay; day: string; mk: Mask }) {
       {r.tips > 0 && <Line left="Tips" right={mk.money(r.tips, '')} />}
       {r.travel > 0 && <Line left="Travel" right={mk.money(r.travel, '')} />}
       {r.holiday > 0 && <Line left="Holiday pay" mid={mk.on ? '' : `${fmtDuration((r.holidayHours ?? 0) * 3600000)} × 100%`} right={mk.money(r.holiday, '')} />}
+      {!!r.off && <Line left={r.off === 'vacation' ? 'Vacation day' : `Sick day ${r.sickDay}`} mid={mk.on ? '' : `${fmtDuration((r.offHours ?? 0) * 3600000)} × ${Math.round((r.offFrac ?? 0) * 100)}%`} right={mk.money(r.offPay, '')} />}
       <Line left="Total" right={mk.money(r.pay, '')} strong />
+      {!!r.off && (
+        <Text style={styles.note}>
+          {r.off === 'vacation'
+            ? 'A vacation day pays your average day in the 3 months before it, without travel.'
+            : 'By the Sick Pay Law: nothing for the first day of an illness, half for the 2nd and 3rd, and your full average day from the 4th. No travel on sick days.'}
+        </Text>
+      )}
       {r.holiday > 0 && (
         <Text style={styles.note}>
           Holiday pay is your average day in the 3 months before the holiday, without travel. To get it, work the day before and the day after, or be off with your employer's OK.
@@ -512,8 +525,8 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
   const sum = monthSummary(s, y, m, now);
   const mk = maskFor(s);
   const anyRate = s.jobs.some(j => j.rate > 0);
-  const payslip = sum.perJob.filter(p => p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday, 0);
-  const cash = sum.perJob.filter(p => !p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday, 0);
+  const payslip = sum.perJob.filter(p => p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday + p.off, 0);
+  const cash = sum.perJob.filter(p => !p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday + p.off, 0);
   const hols = holidaysInMonth(y, m);
   const bigText = anyRate ? mk.money(sum.pay, 'Month pay') : mk.dur(sum.netMs, 'Month hours');
   const bigSize = bigText.length <= 6 ? 46 : bigText.length === 7 ? 40 : 34; // the web can't shrink text to fit
@@ -552,7 +565,7 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
             <View style={[styles.chipDot, { backgroundColor: p.job.color, borderColor: C.lilac }]} />
             <Text style={styles.jobLineName} numberOfLines={1}>{mk.job(p.job)}</Text>
             <Text style={styles.jobLineVal}>{mk.dur(p.netMs, 'Hours')}</Text>
-            <Text style={[styles.jobLineVal, { color: C.sun, minWidth: 64, textAlign: 'right' }]}>{mk.money(p.wage + p.tips, 'Pay')}</Text>
+            <Text style={[styles.jobLineVal, { color: C.sun, minWidth: 64, textAlign: 'right' }]}>{mk.money(p.wage + p.tips + p.travel + p.holiday + p.off, 'Pay')}</Text>
           </View>
         ))}
 
@@ -606,7 +619,7 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
         )}
       </View>
 
-      <Board items={board} />
+      <Board items={board} onGo={go} />
 
       <View style={styles.grid}>
         {WEEK.map((w, i) => <Text key={i} style={styles.wk}>{w}</Text>)}
@@ -616,16 +629,18 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
           const det = sum.perDay[key];
           const worked = !!det && det.rows.length > 0;
           const holidayOnly = worked && det.rows.every(r => r.netMs === 0 && r.holiday > 0);
-          const lead = holidayOnly ? C.sun : worked ? [...det.rows].sort((a, b) => b.netMs - a.netMs)[0].job.color : C.white;
+          const offOnly = worked && det.rows.every(r => !!r.off);
+          const offMark = offOnly ? (det.rows.some(r => r.off === 'sick') ? '🤒' : '🌴') : '';
+          const lead = holidayOnly ? C.sun : offOnly ? C.white : worked ? [...det.rows].sort((a, b) => b.netMs - a.netMs)[0].job.color : C.white;
           const holiday = hols.some(h => h.date === key);
           const rest = worked && det.rows.some(r => r.parts.rest + r.parts.rest175 + r.parts.rest200 > 0);
           const isToday = key === dayKey(t);
           return (
             <Pressable key={i} style={styles.cell} onPress={() => { tap(); setSel(key); }}
-              accessibilityLabel={`${n} ${MONTHS[m]}${worked ? (mk.on ? ', worked' : `, ${fmtDuration(det.netMs)}, ${money(det.pay)}`) : ''}`}>
+              accessibilityLabel={`${n} ${MONTHS[m]}${offOnly ? (offMark === '🤒' ? ', sick day' : ', vacation') : worked ? (mk.on ? ', worked' : `, ${fmtDuration(det.netMs)}, ${money(det.pay)}`) : ''}`}>
               <View style={[styles.dayBox, { backgroundColor: lead }, holiday && !worked && styles.holidayBox, worked && styles.dayLift, isToday && styles.today]}>
                 <Text style={styles.dayNum}>{n}</Text>
-                {worked && <Text style={styles.dayAmt} numberOfLines={1}>
+                {offOnly ? <Text style={styles.dayEmoji}>{offMark}</Text> : worked && <Text style={styles.dayAmt} numberOfLines={1}>
                   {mk.on ? 'Pay' : anyRate ? money(det.pay) : (det.netMs / 3600000).toFixed(1)}
                 </Text>}
                 {worked && (det.rows.length > 1 || rest) && (
@@ -650,7 +665,15 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
           <View style={[styles.legendBox, styles.holidayBox, { marginLeft: 12 }]} />
           <Text style={styles.legendTxt}>Holiday or special day</Text>
         </View>
+        <View style={styles.legend}>
+          <Text style={styles.legendEmoji}>🌴</Text>
+          <Text style={styles.legendTxt}>Vacation</Text>
+          <Text style={[styles.legendEmoji, { marginLeft: 12 }]}>🤒</Text>
+          <Text style={styles.legendTxt}>Sick day</Text>
+        </View>
       </View>
+      <PayslipCheck s={s} y={y} m={m} now={now} perJob={sum.perJob} />
+      {canBackup && <ReportBtn key={`${y}-${m}`} s={s} y={y} m={m} />}
       {sel && <DaySheet day={sel} s={s} now={now} close={() => setSel(null)} />}
     </ScrollView>
   );
@@ -658,14 +681,15 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
 
 const TONE: Record<BoardItem['tone'], string> = { paid: C.sun, day: C.lilac, goal: C.mint, note: C.white };
 
-function Board({ items }: { items: BoardItem[] }) {
+function Board({ items, onGo }: { items: BoardItem[]; onGo: (dir: number) => void }) {
   return (
     <View style={[styles.board, styles.lift]}>
       <Text style={styles.boardTitle}>This month</Text>
       {items.length === 0
         ? <Text style={styles.boardBody}>A regular month: no holidays and nothing to remember.</Text>
         : items.map((it, i) => (
-          <View key={it.key} style={[styles.boardRow, i > 0 && styles.boardRule]}>
+          <Pressable key={it.key} disabled={!it.go} onPress={() => it.go && onGo(it.go)} accessibilityRole={it.go ? 'button' : undefined}
+            style={[styles.boardRow, i > 0 && styles.boardRule]}>
             <View style={[styles.boardChip, { backgroundColor: TONE[it.tone] }]}>
               <Text style={styles.boardChipTxt} numberOfLines={1}>{it.chip}</Text>
             </View>
@@ -680,8 +704,128 @@ function Board({ items }: { items: BoardItem[] }) {
               ))}
               {!!it.foot && <Text style={styles.boardFoot}>{it.foot}</Text>}
             </View>
-          </View>
+            {!!it.go && <Text style={styles.boardArrow}>{it.go < 0 ? '‹' : '›'}</Text>}
+          </Pressable>
         ))}
+    </View>
+  );
+}
+
+// Compare the month with the payslip: the gross against the hours, the deductions against the estimate.
+function PayslipCheck({ s, y, m, now, perJob }: { s: Store; y: number; m: number; now: number; perJob: MonthJob[] }) {
+  const ym = `${y}-${pad(m + 1)}`;
+  const t = new Date(now);
+  const past = y < t.getFullYear() || (y === t.getFullYear() && m < t.getMonth());
+  const jobs = perJob.filter(p => p.job.payslip && p.job.rate > 0);
+  const any = jobs.some(p => s.payslips[`${ym}|${p.job.id}`]);
+  if (!jobs.length || (!past && !any)) return null;
+  const mk = maskFor(s);
+  return (
+    <View style={[styles.board, styles.lift, { marginTop: 18, marginBottom: 0 }]}>
+      <Text style={styles.boardTitle}>Payslip check</Text>
+      {mk.on
+        ? <Text style={styles.boardBody}>Hidden while Hide is on.</Text>
+        : jobs.map(p => <SlipJob key={p.job.id + ym} s={s} p={p} ym={ym} y={y} m={m} named={jobs.length > 1} />)}
+    </View>
+  );
+}
+
+function SlipJob({ s, p, ym, y, m, named }: { s: Store; p: MonthJob; ym: string; y: number; m: number; named: boolean }) {
+  const key = `${ym}|${p.job.id}`;
+  const saved = s.payslips[key];
+  const [gross, setGross] = useState(saved?.gross ? String(saved.gross) : '');
+  const [net, setNet] = useState(saved?.net ? String(saved.net) : '');
+  const [open, setOpen] = useState(false);
+  const H = 3600000;
+  const commit = (g: string, n: string) => {
+    const gv = num(g), nv = num(n);
+    const next = { ...s.payslips };
+    const rec = { gross: Number.isFinite(gv) && gv > 0 ? gv : 0, net: Number.isFinite(nv) && nv > 0 ? nv : 0 };
+    if (rec.gross || rec.net) next[key] = rec; else delete next[key];
+    s.commitPayslips(next);
+  };
+  const app = p.wage + p.travel + p.holiday + p.off;
+  const g = saved?.gross ?? 0, n = saved?.net ?? 0;
+  const diff = g - app;
+  const close = Math.abs(diff) < Math.max(30, app * 0.01);
+  const est = netEstimate(g, 0, s.settings, y, m);
+  const expected = est.tax + est.ni + est.pension;
+  const showParts = open || (g > 0 && !close && diff < 0);
+  return (
+    <View style={{ marginTop: 6 }}>
+      {named && <Text style={styles.boardItemTitle}>{p.job.name}</Text>}
+      <Text style={styles.boardBody}>Your hours here add up to {money(app)} before tax, tips not included.</Text>
+      <View style={styles.slipRow}>
+        <Text style={styles.slipLbl}>Gross on the payslip</Text>
+        <Text style={styles.breakLbl}>₪</Text>
+        <TextInput value={gross} onChangeText={v => { setGross(v); commit(v, net); }} keyboardType="decimal-pad" placeholder="0"
+          placeholderTextColor={C.soft} style={[styles.breakInput, { width: 104 }]} accessibilityLabel="Gross on the payslip" />
+      </View>
+      <View style={styles.slipRow}>
+        <Text style={styles.slipLbl}>Net to your bank</Text>
+        <Text style={styles.breakLbl}>₪</Text>
+        <TextInput value={net} onChangeText={v => { setNet(v); commit(gross, v); }} keyboardType="decimal-pad" placeholder="0"
+          placeholderTextColor={C.soft} style={[styles.breakInput, { width: 104 }]} accessibilityLabel="Net to your bank" />
+      </View>
+      {g > 0 && (
+        <View style={[styles.slipVerdict, { backgroundColor: close ? C.mint : diff < 0 ? C.coral : C.sun }]}>
+          <Text style={[styles.slipVerdictTxt, !close && diff < 0 && { color: C.white }]}>
+            {close ? `Matches your hours, within ${money(Math.abs(diff))}.`
+              : diff < 0 ? `${money(-diff)} less than your hours. Compare the lines below with the payslip: overtime, Shabbat hours, travel and holiday pay are the usual gaps.`
+                : `${money(diff)} more than your hours. It may be a bonus, convalescence pay, or hours missing from the app.`}
+          </Text>
+        </View>
+      )}
+      {g > 0 && n > 0 && (
+        <Text style={[styles.boardBody, { marginTop: 8 }]}>
+          Deductions on the payslip: {money(g - n)}. The app expects about {money(expected)} for {est.pension > 0 ? 'tax, national insurance and pension' : 'tax and national insurance'}.
+          {Math.abs(g - n - expected) > 150 ? ' A bigger gap is often pension, meals or another deduction listed on the payslip.' : ''}
+        </Text>
+      )}
+      <Pressable onPress={() => { tap(); setOpen(!open); }} style={[styles.goalHead, { marginTop: 10 }]} accessibilityRole="button" accessibilityState={{ expanded: showParts }}>
+        <Text style={styles.link}>{showParts ? 'What the app counted' : 'Show what the app counted'}</Text>
+      </Pressable>
+      {showParts && (
+        <View style={styles.breakdown}>
+          {PARTS.filter(x => p.parts[x.key] > 0).map(x => (
+            <Line key={x.key} left={`${x.label} ${Math.round(x.mult * 100)}%`} mid={fmtDuration(p.parts[x.key])} right={money((p.parts[x.key] / H) * x.mult * p.job.rate)} />
+          ))}
+          {p.travel > 0 && <Line left="Travel" right={money(p.travel)} />}
+          {p.holiday > 0 && <Line left="Holiday pay" right={money(p.holiday)} />}
+          {p.vacDays + p.sickDays > 0 && <Line left="Vacation and sick days" mid={`${p.vacDays + p.sickDays} ${p.vacDays + p.sickDays === 1 ? 'day' : 'days'}`} right={money(p.off)} />}
+          <Line left="Gross by your hours" right={money(app)} strong />
+        </View>
+      )}
+    </View>
+  );
+}
+
+// Makes the month's PDF, then shares it from a second tap (the iPhone opens the share sheet only right after a tap).
+function ReportBtn({ s, y, m }: { s: Store; y: number; m: number }) {
+  const [state, setState] = useState<'idle' | 'making' | { blob: Blob; name: string }>('idle');
+  const [msg, setMsg] = useState('');
+  const make = async () => {
+    tap(); setMsg(''); setState('making');
+    try { setState(await makeMonthReport(s, y, m)); cheer(); }
+    catch { setState('idle'); setMsg("The PDF couldn't be made. Try again."); }
+  };
+  const share = async () => {
+    if (typeof state !== 'object') return;
+    const how = await shareFile(state.blob, state.name);
+    if (how === 'downloaded') setMsg('PDF downloaded.');
+  };
+  const ready = typeof state === 'object';
+  return (
+    <View style={{ marginTop: 18 }}>
+      <Pressable onPress={ready ? share : make} disabled={state === 'making'}
+        style={[styles.btn, styles.lift, { marginTop: 0 }, ready && { backgroundColor: C.mint }, state === 'making' && { opacity: 0.6 }]} accessibilityRole="button">
+        <Text style={[styles.btnTxt, ready && { color: C.ink }]}>
+          {ready ? 'Share the PDF' : state === 'making' ? 'Making the PDF...' : `Make a PDF of ${MONTHS[m]}`}
+        </Text>
+      </Pressable>
+      <Text style={[styles.note, { textAlign: 'center' }]}>
+        {msg || (ready ? `${state.name} is ready. Save it to Files or send it.` : 'Every day, shift, note and total of the month, with real numbers even when Hide is on.')}
+      </Text>
     </View>
   );
 }
@@ -713,8 +857,22 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
   const add = () => {
     if (span === 0) { setErr('In and out are the same time. Move one of the wheels.'); return; }
     s.commitShifts([...s.shifts, { ...draft(), id: uid() }]);
+    // Worked after all: the day is no longer off at this job.
+    if (s.off[dayKeyOf(day, jobId)]) { const next = { ...s.off }; delete next[dayKeyOf(day, jobId)]; s.commitOff(next); }
     setErr(''); cheer();
   };
+  const setOff = (job: Job, kind: OffKind | null) => {
+    tap();
+    const next = { ...s.off };
+    if (kind) next[dayKeyOf(day, job.id)] = kind; else delete next[dayKeyOf(day, job.id)];
+    s.commitOff(next);
+  };
+  const saveNote = (id: string, note: string) =>
+    s.commitShifts(s.shifts.map(q => (q.id === id ? { ...q, note: note.trim() ? note : undefined } : q)));
+  // Jobs that could take this day off: paid, no shifts, and no holiday pay already covering it.
+  // Only jobs usually worked on this weekday, unless the day is already marked.
+  const offJobs = s.jobs.filter(j => j.rate > 0 && (j.workDays.includes(date.getDay()) || !!s.off[dayKeyOf(day, j.id)])
+    && !det.rows.some(r => r.job.id === j.id && (r.shifts.length > 0 || r.holiday > 0)));
   const setBreak = (job: Job, text: string) => {
     const n = parseInt(text.replace(/\D/g, ''), 10);
     const next = { ...s.breaks };
@@ -763,18 +921,31 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
                   <InfoBtn open={open} onPress={() => setInfo({ ...info, [r.job.id]: !open })} label={`Pay details for ${mk.job(r.job)}`} />
                 </View>
                 {r.shifts.map(x => (
-                  <View key={x.id} style={styles.shiftRow}>
-                    <Text style={styles.shiftTxt}>
-                      {hhmm(x.start)} to {x.end ? hhmm(x.end) : 'now'}
-                      {x.end && dayKey(new Date(x.end)) !== day ? ' (+1)' : ''}
-                    </Text>
-                    <Text style={styles.shiftDur}>{mk.dur(shiftMs(x, now), 'Length')}</Text>
-                    <Pressable onPress={() => s.commitShifts(s.shifts.filter(q => q.id !== x.id))} hitSlop={10}
-                      accessibilityLabel={`Delete shift ${hhmm(x.start)}`}>
-                      <Text style={styles.del}>Delete</Text>
-                    </Pressable>
+                  <View key={x.id} style={styles.shiftWrap}>
+                    <View style={styles.shiftRow}>
+                      <Text style={styles.shiftTxt}>
+                        {hhmm(x.start)} to {x.end ? hhmm(x.end) : 'now'}
+                        {x.end && dayKey(new Date(x.end)) !== day ? ' (+1)' : ''}
+                      </Text>
+                      <Text style={styles.shiftDur}>{mk.dur(shiftMs(x, now), 'Length')}</Text>
+                      <Pressable onPress={() => s.commitShifts(s.shifts.filter(q => q.id !== x.id))} hitSlop={10}
+                        accessibilityLabel={`Delete shift ${hhmm(x.start)}`}>
+                        <Text style={styles.del}>Delete</Text>
+                      </Pressable>
+                    </View>
+                    <NoteField key={x.id} initial={x.note ?? ''} onChange={v => saveNote(x.id, v)} />
                   </View>
                 ))}
+                {!!r.off && (
+                  <Text style={styles.offLine}>
+                    {r.off === 'vacation'
+                      ? `🌴 Vacation day${mk.on ? '' : r.offHours ? `: your average day, ${fmtDuration(r.offHours * 3600000)}, at ${money(r.job.rate)} an hour` : ''}`
+                      : `🤒 Sick day ${r.sickDay}: ${r.offFrac === 0 ? 'the first day of an illness is unpaid by law' : r.offFrac === 0.5 ? 'half pay by law' : 'full pay'}`}
+                  </Text>
+                )}
+                {!!r.off && !r.offHours && (
+                  <Text style={styles.note}>There are no shifts in the 3 months before this day to work out an average day, so it shows ₪0.</Text>
+                )}
                 {r.shifts.length > 0 && (
                   <View style={styles.breakRow}>
                     <Text style={styles.breakLbl}>Break</Text>
@@ -799,6 +970,31 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
               </View>
             );
           })}
+
+          {offJobs.length > 0 && (
+            <>
+              <Text style={styles.label}>Day off</Text>
+              {offJobs.map(j => {
+                const cur = s.off[dayKeyOf(day, j.id)];
+                return (
+                  <View key={j.id} style={styles.offRow}>
+                    {s.jobs.length > 1 && <Text style={styles.offJob} numberOfLines={1}>{mk.job(j)}</Text>}
+                    {(['vacation', 'sick'] as const).map(kind => {
+                      const on = cur === kind;
+                      return (
+                        <Pressable key={kind} onPress={() => setOff(j, on ? null : kind)} accessibilityRole="radio" accessibilityState={{ selected: on }}
+                          accessibilityLabel={`${kind === 'vacation' ? 'Vacation' : 'Sick day'}${s.jobs.length > 1 ? ` at ${mk.job(j)}` : ''}`}
+                          style={[styles.offChip, on && { backgroundColor: kind === 'vacation' ? C.mint : C.coral }]}>
+                          <Text style={[styles.offChipTxt, on && kind === 'sick' && { color: C.white }]}>{kind === 'vacation' ? '🌴 Vacation' : '🤒 Sick'}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                );
+              })}
+              <Text style={styles.note}>Paid at your average day in the 3 months before. Sick days: nothing for the first day, half for the 2nd and 3rd, full from the 4th.</Text>
+            </>
+          )}
 
           <Text style={styles.label}>Add a shift</Text>
           {s.jobs.length > 1 && (
@@ -832,6 +1028,14 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
         </ScrollView>
       </View>
     </Modal>
+  );
+}
+
+function NoteField({ initial, onChange }: { initial: string; onChange: (v: string) => void }) {
+  const [v, setV] = useState(initial);
+  return (
+    <TextInput value={v} onChangeText={t => { setV(t); onChange(t); }} placeholder="Add a note" placeholderTextColor={C.soft}
+      style={styles.noteInput} accessibilityLabel="Note for this shift" maxLength={140} />
   );
 }
 
@@ -1118,6 +1322,42 @@ function StartField({ job, onChange }: { job: Job; onChange: (j: Job) => void })
   );
 }
 
+// The vacation and sick balance printed on a payslip, so the count starts from real numbers.
+function BalanceFields({ job, onChange }: { job: Job; onChange: (j: Job) => void }) {
+  const show = (v: string) => (v ? `${v.slice(5)}/${v.slice(0, 4)}` : '');
+  const [v, setV] = useState(show(job.balanceFrom));
+  const [bad, setBad] = useState(false);
+  const save = (t: string) => {
+    setV(t);
+    if (!t.trim()) { setBad(false); onChange({ ...job, balanceFrom: '' }); return; }
+    const m = /^(\d{1,2})[/.](\d{4})$/.exec(t.trim());
+    const ok = !!m && +m[1] >= 1 && +m[1] <= 12;
+    setBad(!ok);
+    if (ok) onChange({ ...job, balanceFrom: `${m![2]}-${pad(+m![1])}` });
+  };
+  return (
+    <>
+      <Text style={[styles.fieldLbl, { marginTop: 10 }]}>From your latest payslip</Text>
+      <View style={styles.toggleRow}>
+        <Text style={styles.toggleTxt}>Payslip month</Text>
+        <TextInput value={v} onChangeText={save} placeholder="MM/YYYY" placeholderTextColor={C.soft}
+          keyboardType="numbers-and-punctuation" style={[styles.fieldSm, { width: 130, textAlign: 'center' }]} accessibilityLabel="Payslip month" />
+      </View>
+      {!!job.balanceFrom && (
+        <>
+          <NumField label="Vacation days left" value={job.vacLeft} suffix="days" decimal onValue={n => onChange({ ...job, vacLeft: n })} />
+          <NumField label="Sick days left" value={job.sickLeft} suffix="days" decimal onValue={n => onChange({ ...job, sickLeft: Math.max(0, n) })} />
+        </>
+      )}
+      <Text style={[styles.toggleHint, bad && { color: C.coral }]}>
+        {bad ? 'Write the month like 11/2026.'
+          : job.balanceFrom ? 'The app adds what your hours earn after this payslip and takes off the days you mark.'
+            : 'Copy the vacation and sick balance from a payslip. Until then, the app estimates them from your start date.'}
+      </Text>
+    </>
+  );
+}
+
 function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
   job: Job; canDelete: boolean; shiftCount: number; onChange: (j: Job) => void; onDelete: (j: Job) => void;
 }) {
@@ -1187,6 +1427,14 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
             })}
           </View>
           <StartField job={job} onChange={onChange} />
+          {job.payslip && (
+            <>
+              <NumField label="Vacation days a year" value={job.vacationYear} suffix="days" decimal
+                onValue={n => onChange({ ...job, vacationYear: n > 0 ? Math.min(40, n) : 12 })} />
+              <Text style={styles.toggleHint}>12 by law in the first 5 years of a 5-day week. Use your contract's number if it gives more.</Text>
+              <BalanceFields job={job} onChange={onChange} />
+            </>
+          )}
           <Toggle label="Tips" value={job.tips} onValue={v => onChange({ ...job, tips: v })} hint="Asks for tips when you clock out." />
           <Toggle label="On a payslip" value={job.payslip} onValue={v => onChange({ ...job, payslip: v })}
             hint="Turn off for cash pay. Then no tax comes off it in the after-tax estimate." />
@@ -1352,7 +1600,24 @@ const styles = StyleSheet.create({
   jobBlockHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
   jobBlockName: { flex: 1, fontFamily: F.black, fontSize: 18, color: C.ink },
   jobBlockPay: { fontFamily: F.black, fontSize: 18, color: '#0E9C77' },
-  shiftRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderBottomWidth: 1, borderColor: C.lilac },
+  shiftWrap: { paddingVertical: 6, borderBottomWidth: 1, borderColor: C.lilac },
+  shiftRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 2 },
+  noteInput: {
+    marginTop: 4, backgroundColor: '#F7F4FF', borderRadius: 10, paddingVertical: 6, paddingHorizontal: 10,
+    fontFamily: F.regular, fontSize: 14, color: C.ink,
+  },
+  offLine: { fontFamily: F.bold, fontSize: 14, color: C.ink, marginTop: 4, lineHeight: 20 },
+  offRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+  offJob: { fontFamily: F.bold, fontSize: 15, color: C.ink, flex: 1 },
+  offChip: { paddingVertical: 9, paddingHorizontal: 14, borderRadius: 999, borderWidth: 3, borderColor: C.ink, backgroundColor: C.white },
+  offChipTxt: { fontFamily: F.black, fontSize: 15, color: C.ink },
+  dayEmoji: { fontSize: 15, marginTop: 1 },
+  legendEmoji: { fontSize: 13 },
+  boardArrow: { fontFamily: F.black, fontSize: 28, color: C.ink, alignSelf: 'center' },
+  slipRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  slipLbl: { flex: 1, fontFamily: F.bold, fontSize: 15, color: C.ink },
+  slipVerdict: { marginTop: 12, borderRadius: 14, borderWidth: 2, borderColor: C.ink, padding: 10 },
+  slipVerdictTxt: { fontFamily: F.bold, fontSize: 14, color: C.ink, lineHeight: 20 },
   shiftTxt: { flex: 1, fontFamily: F.bold, fontSize: 16, color: C.ink },
   shiftDur: { fontFamily: F.medium, color: C.soft },
   del: { fontFamily: F.bold, color: C.coral },

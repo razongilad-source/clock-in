@@ -12,8 +12,18 @@ export type Job = {
   holidayPay: boolean;      // paid for the 9 holidays that fall on a workday
   workDays: number[];       // usual workdays, 0 = Sunday
   startDate: string;        // YYYY-MM-DD, or '' if not set
+  vacationYear: number;     // vacation days a year, 12 by law in the first years of a 5-day week
+  vacLeft: number;          // vacation days left on the payslip of balanceFrom
+  sickLeft: number;         // sick days left on the payslip of balanceFrom
+  balanceFrom: string;      // YYYY-MM of that payslip, or '' to count from the start date
 };
-export type Shift = { id: string; start: string; end?: string; jobId?: string };
+export type Shift = { id: string; start: string; end?: string; jobId?: string; note?: string };
+export type OffKind = 'vacation' | 'sick';
+// Days off per job, key `${day}|${jobId}`
+export type OffMap = Record<string, OffKind>;
+// Numbers copied from a payslip, key `${YYYY-MM}|${jobId}`
+export type Payslip = { gross: number; net: number };
+export type Payslips = Record<string, Payslip>;
 export type Settings = {
   name: string; activeJobId: string; remind: boolean; hour: number; minute: number;
   goal: number;             // monthly goal in shekels, 0 for none
@@ -32,9 +42,9 @@ export type DayMap = Record<string, number>;
 // the goal that was checked, and whether that goal was reached.
 export type Milestone = { k: number; goal: number; goalDone: boolean };
 export type Milestones = Record<string, Milestone>;
-export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap; milestones: Milestones };
+export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap; milestones: Milestones; off: OffMap; payslips: Payslips };
 
-export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1', milestones: 'milestones.v1' };
+export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1', milestones: 'milestones.v1', off: 'off.v1', payslips: 'payslips.v1' };
 
 export const JOB_COLORS = ['#19D3A2', '#FF5C5C', '#4DA3FF', '#FF7AC6', '#FFC933'];
 
@@ -47,6 +57,7 @@ export const defaultSettings: Settings = {
 export const jobDefaults = {
   overtime: true, dayHours: 8.6, shortDay: null, shabbat: true, tips: false, payslip: true,
   travel: 0, holidayPay: true, workDays: [0, 1, 2, 3, 4], startDate: '',
+  vacationYear: 12, vacLeft: 0, sickLeft: 0, balanceFrom: '',
 } satisfies Partial<Job>;
 
 export function newJob(id: string, name: string, color: string): Job {
@@ -67,6 +78,8 @@ export async function loadAll(): Promise<Data> {
   const breaks = await read<DayMap>(KEYS.breaks, {});
   const tips = await read<DayMap>(KEYS.tips, {});
   const milestones = await read<Milestones>(KEYS.milestones, {});
+  const off = await read<OffMap>(KEYS.off, {});
+  const payslips = await read<Payslips>(KEYS.payslips, {});
 
   // v1 kept one hourly rate in settings: it becomes the first job.
   if (!jobs.length) {
@@ -83,7 +96,7 @@ export async function loadAll(): Promise<Data> {
   const { rate: _drop, ...rest } = rawSettings;
   const settings: Settings = { ...defaultSettings, ...(rest as Partial<Settings>) };
   if (!jobs.find(j => j.id === settings.activeJobId)) settings.activeJobId = jobs[0].id;
-  return { shifts, jobs, settings, breaks, tips, milestones };
+  return { shifts, jobs, settings, breaks, tips, milestones, off, payslips };
 }
 
 export const saveShifts = (s: Shift[]) => AsyncStorage.setItem(KEYS.shifts, JSON.stringify(s));
@@ -91,4 +104,6 @@ export const saveJobs = (j: Job[]) => AsyncStorage.setItem(KEYS.jobs, JSON.strin
 export const saveSettings = (s: Settings) => AsyncStorage.setItem(KEYS.settings, JSON.stringify(s));
 export const saveBreaks = (b: DayMap) => AsyncStorage.setItem(KEYS.breaks, JSON.stringify(b));
 export const saveTips = (t: DayMap) => AsyncStorage.setItem(KEYS.tips, JSON.stringify(t));
+export const saveOff = (o: OffMap) => AsyncStorage.setItem(KEYS.off, JSON.stringify(o));
+export const savePayslips = (p: Payslips) => AsyncStorage.setItem(KEYS.payslips, JSON.stringify(p));
 export const saveMilestones = (m: Milestones) => AsyncStorage.setItem(KEYS.milestones, JSON.stringify(m));

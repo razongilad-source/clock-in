@@ -14,14 +14,10 @@ async function snapshot(): Promise<BackupFile> {
 
 // Opens the share sheet (Save to Files, WhatsApp, Mail...) or falls back to a download.
 // Returns how the file left the app, or null if the person cancelled.
-export async function saveBackup(): Promise<'shared' | 'downloaded' | null> {
-  const file = await snapshot();
-  const d = new Date();
-  const name = `Clock In backup ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
-  const blob = new Blob([JSON.stringify(file, null, 1)], { type: 'application/json' });
+export async function shareFile(blob: Blob, name: string): Promise<'shared' | 'downloaded' | null> {
   const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
   try {
-    const f = new File([blob], name, { type: 'application/json' });
+    const f = new File([blob], name, { type: blob.type });
     if (nav.share && nav.canShare?.({ files: [f] })) {
       await nav.share({ files: [f], title: name });
       return 'shared';
@@ -34,6 +30,13 @@ export async function saveBackup(): Promise<'shared' | 'downloaded' | null> {
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
   return 'downloaded';
+}
+
+export async function saveBackup(): Promise<'shared' | 'downloaded' | null> {
+  const file = await snapshot();
+  const d = new Date();
+  const name = `Clock In backup ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
+  return shareFile(new Blob([JSON.stringify(file, null, 1)], { type: 'application/json' }), name);
 }
 
 // Lets the person pick a backup file. Resolves with its text, or null if nothing was picked.

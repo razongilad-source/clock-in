@@ -2,9 +2,10 @@ import { Data, Job } from './store';
 import { holidayCheck, monthSummary } from './pay';
 import { Holiday, holidaysInMonth } from './shabbat';
 import { money } from './time';
+import { balanceFor, leftText } from './leave';
 
 // The "This month" board: holidays and what they mean for pay, goal pace, and a few reminders.
-export type BoardItem = { key: string; chip: string; tone: 'paid' | 'day' | 'goal' | 'note'; title: string; body: string; lines?: string[]; foot?: string };
+export type BoardItem = { key: string; chip: string; tone: 'paid' | 'day' | 'goal' | 'note'; title: string; body: string; lines?: string[]; foot?: string; go?: number };
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -73,7 +74,7 @@ export function boardItems(d: Data, y: number, m: number, now: number, mask: { o
     for (let day = nowD.getDate() + 1; day <= end; day++) {
       const t = new Date(y, m, day);
       const k = `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      if (main.workDays.includes(t.getDay()) && !paidDays.has(k)) left++;
+      if (main.workDays.includes(t.getDay()) && !paidDays.has(k) && !d.off[`${k}|${main.id}`]) left++;
     }
     if (sum.pay >= goal) {
       items.push({ key: 'goal', chip: 'Goal', tone: 'goal', title: 'Goal reached', body: mask.on ? 'You passed your goal for this month. Nice work.' : `You passed ${money(goal)} this month. Time for a bigger goal?` });
@@ -101,6 +102,29 @@ export function boardItems(d: Data, y: number, m: number, now: number, mask: { o
         break;
       }
     }
+    // Vacation and sick days left, for jobs on a payslip.
+    const bal = d.jobs.filter(j => j.payslip && j.rate > 0).map(j => balanceFor(d, j, now)).filter(b => b.from !== 'none');
+    if (bal.length) {
+      const one = bal.length === 1;
+      items.push({
+        key: 'leave', chip: 'Days off', tone: 'note', title: 'Vacation and sick days left', body: '',
+        lines: bal.map(b => `${one ? '' : `${mask.job(b.job)}: `}${leftText(b.vacation, b.sick)}`),
+        foot: bal.every(b => b.from === 'payslip')
+          ? `Counted from your ${MON[Number(bal[0].since.slice(5)) - 1]} payslip, plus what your hours earned since.`
+          : 'An estimate from your hours. Copy the balance from your payslip into Settings to make it exact.',
+      });
+    }
+    // Last month's payslip, once it has usually arrived.
+    const prev = new Date(y, m - 1, 1);
+    const prevKey = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
+    const prevSum = monthSummary(d, prev.getFullYear(), prev.getMonth(), now);
+    const unchecked = prevSum.perJob.filter(p => p.job.payslip && p.job.rate > 0 && !d.payslips[`${prevKey}|${p.job.id}`]);
+    if (nowD.getDate() >= 9 && unchecked.length) {
+      items.push({
+        key: 'payslip', chip: 'Payslip', tone: 'note', title: `Check your ${MON[prev.getMonth()]} payslip`, go: -1,
+        body: `Tap here, then type the gross and net from the payslip under the calendar. The app shows what doesn't match your hours.`,
+      });
+    }
     if (s.soldier && ym <= s.soldierTo) {
       const [ty, tm] = s.soldierTo.split('-').map(Number);
       const monthsLeft = (ty - y) * 12 + (tm - 1 - m);
@@ -114,5 +138,5 @@ export function boardItems(d: Data, y: number, m: number, now: number, mask: { o
       items.push({ key: 'backup', chip: 'Backup', tone: 'note', title: 'Back up your hours', body: last ? `The last backup was ${Math.floor((now - last) / 86400000)} days ago.` : 'Your hours are saved only on this phone.' });
     }
   }
-  return items.slice(0, 7);
+  return items.slice(0, 8);
 }
