@@ -36,7 +36,7 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, max: number) {
 }
 
 export async function monthReport(d: Data, y: number, m: number, now = Date.now()) {
-  const sum = monthSummary(d, y, m, now);
+  const sum = monthSummary({ ...d, deals: [] }, y, m, now); // private sales stay out of the PDF
   const ymKey = `${y}-${String(m + 1).padStart(2, '0')}`;
   const payslipGross = sum.perJob.filter(p => p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday + p.off, 0);
   const cash = sum.perJob.filter(p => !p.job.payslip).reduce((a, p) => a + p.wage + p.travel + p.holiday + p.off, 0);

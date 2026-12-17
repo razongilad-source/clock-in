@@ -1,5 +1,6 @@
-import { DayMap, Job, OffKind, OffMap, Shift } from './store';
+import { DayMap, Deal, Job, OffKind, OffMap, Shift } from './store';
 import { RestWindow, holName, holidaysInMonth, restWindows } from './shabbat';
+import { dealsIncome } from './deals';
 import { tx } from './i18n';
 import { dayKeyOf, shiftDay, shiftMs } from './time';
 
@@ -164,7 +165,7 @@ function paidHoliday(day: string) {
   return holidaysInMonth(y, m - 1).find(h => h.date === day && h.paid);
 }
 
-export type Ctx = { shifts: Shift[]; jobs: Job[]; breaks: DayMap; tips: DayMap; off?: OffMap };
+export type Ctx = { shifts: Shift[]; jobs: Job[]; breaks: DayMap; tips: DayMap; off?: OffMap; deals?: Deal[] };
 
 // One day's numbers for every job worked that day. A shift belongs to the day it started.
 export function dayDetail(c: Ctx, day: string, now = Date.now()) {
@@ -217,6 +218,7 @@ export function monthSummary(c: Ctx, year: number, month: number, now = Date.now
     }
   }
   const list = Object.values(perJob).filter(p => p.days > 0);
+  const deals = dealsIncome(c.deals ?? [], prefix); // belongs to the month, not to a job or a workday
   const workDays = Object.values(perDay).filter(d => d.netMs > 0).length;
   return {
     perDay, perJob: list, days: workDays,
@@ -226,7 +228,8 @@ export function monthSummary(c: Ctx, year: number, month: number, now = Date.now
     travel: list.reduce((a, p) => a + p.travel, 0),
     holiday: list.reduce((a, p) => a + p.holiday, 0),
     off: list.reduce((a, p) => a + p.off, 0),
-    pay: list.reduce((a, p) => a + p.wage + p.tips + p.travel + p.holiday + p.off, 0),
+    deals,
+    pay: list.reduce((a, p) => a + p.wage + p.tips + p.travel + p.holiday + p.off, 0) + deals,
   };
 }
 

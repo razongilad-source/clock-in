@@ -15,7 +15,7 @@ import {
   saveMilestones, saveOff, savePayslips, saveSettings, saveShifts, saveTips,
 } from './src/store';
 import { Celebrate, Celebration, restyleCelebrate } from './src/Celebrate';
-import { upcomingAlerts } from './src/alerts';
+import { nextTarget, upcomingAlerts } from './src/alerts';
 import {
   PUSH_URL, disablePush, enablePush, fromHomeScreen, permission, pushSupported, registerWorker, scheduleAlerts, sendTest,
 } from './src/push';
@@ -25,7 +25,7 @@ import {
 import { JobDay, MonthJob, PARTS, dayDetail, holidayCheck, monthSummary } from './src/pay';
 import { BoardItem, boardItems } from './src/board';
 import { netEstimate } from './src/tax';
-import { amount, cash, nDeals, profitOf, profitText, sumDeals } from './src/deals';
+import { amount, cash, dealsIncome, incomeOf, nDeals, profitOf, profitText, sumDeals } from './src/deals';
 import { holName, holidaysInMonth, nextRest, place, restTitle } from './src/shabbat';
 import {
   Lang, dayLetter, dayName, dayShort, isHe, monthName as mName, monthShort, nDays, setLang, tx,
@@ -496,7 +496,7 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
               <Pressable onPress={() => { tap(); setArmed(false); }} style={[styles.cancelBtn, styles.lift]} accessibilityRole="button">
                 <Text style={styles.cancelTxt}>{open ? tx('Cancel, stay clocked in', 'ביטול, להישאר במשמרת') : tx('Cancel, don\'t clock in', 'ביטול, לא להיכנס')}</Text>
               </Pressable>
-            ) : <View style={{ height: 48 }} />}
+            ) : <TargetLine s={s} now={now} />}
           </>
         )}
       </View>
@@ -523,6 +523,23 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
         </View>
       </View>
       {toast && <Toast text={toast} onDone={() => setToast(null)} />}
+    </View>
+  );
+}
+
+// Under the button while a shift runs: when the next thousand or the goal arrives. Takes the cancel button's space, so nothing moves.
+function TargetLine({ s, now }: { s: Store; now: number }) {
+  const minute = Math.floor(now / 60000);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const t = React.useMemo(() => nextTarget(s, now), [minute, s.shifts, s.jobs, s.settings, s.breaks, s.tips, s.off, s.deals]);
+  const hide = s.settings.privacy;
+  if (!t || (hide && t.at === null)) return <View style={styles.target} />;
+  const what = hide ? (t.goal ? tx('Your goal', 'היעד שלך') : tx('The next milestone', 'אבן הדרך הבאה'))
+    : t.goal ? tx(`Your ${money(t.amount)} goal`, `היעד, ${money(t.amount)}`) : tx(`${money(t.amount)} this month`, `${money(t.amount)} החודש`);
+  return (
+    <View style={styles.target}>
+      <Text style={styles.targetTxt}>{t.at !== null ? tx(`${what}: around ${hhmm(t.at)}`, `${what}: בערך ב-${hhmm(t.at)}`) : tx(`${money(Math.ceil(t.left))} to ${t.goal ? 'your goal' : money(t.amount)}`, `עוד ${money(Math.ceil(t.left))} ${t.goal ? 'ליעד' : `עד ${money(t.amount)}`}`)}</Text>
+      <Text style={styles.targetSub}>{t.at !== null ? tx('if you stay on this shift', 'אם תישאר במשמרת') : tx('not on this shift', 'לא במשמרת הזאת')}</Text>
     </View>
   );
 }
@@ -570,7 +587,7 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
   const bigText = anyRate ? mk.money(sum.pay, tx('Month pay', 'שכר החודש')) : mk.dur(sum.netMs, tx('Month hours', 'שעות החודש'));
   const bigSize = bigText.length <= 6 ? 46 : bigText.length === 7 ? 40 : 34; // the web can't shrink text to fit
   const board = boardItems(s, y, m, now, mk);
-  const net = netEstimate(payslip, cash + sum.tips, s.settings, y, m);
+  const net = netEstimate(payslip, cash + sum.tips + sum.deals, s.settings, y, m);
   const first = new Date(y, m, 1).getDay();
   const count = new Date(y, m + 1, 0).getDate();
   const cells: (number | null)[] = [...Array(first).fill(null), ...Array.from({ length: count }, (_, i) => i + 1)];
@@ -607,6 +624,13 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
             <Text style={[styles.jobLineVal, { color: C.sun, minWidth: 64, textAlign: isHe() ? 'left' : 'right' }]}>{mk.money(p.wage + p.tips + p.travel + p.holiday + p.off, tx('Pay', 'שכר'))}</Text>
           </View>
         ))}
+        {sum.deals > 0 && (
+          <View style={styles.jobLine}>
+            <View style={[styles.chipDot, { backgroundColor: C.sun, borderColor: C.lilac }]} />
+            <Text style={styles.jobLineName} numberOfLines={1}>{tx('Deals', 'עסקאות')}</Text>
+            <Text style={[styles.jobLineVal, { color: C.sun, minWidth: 64, textAlign: isHe() ? 'left' : 'right' }]}>{mk.money(sum.deals, tx('Profit', 'רווח'))}</Text>
+          </View>
+        )}
 
         <View style={styles.cardRule} />
         {goalEdit !== null ? (
@@ -646,6 +670,7 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
                 {net.pension > 0 && <Line left={tx(`Pension ${s.settings.pension}%`, `פנסיה ${s.settings.pension}%`)} right={mk.on ? '' : `−${money(net.pension)}`} />}
                 {cash > 0 && <Line left={tx('Not on a payslip', 'לא בתלוש')} right={mk.on ? '' : `+${money(cash)}`} />}
                 {sum.tips > 0 && <Line left={tx('Tips', 'טיפים')} right={mk.on ? '' : `+${money(sum.tips)}`} />}
+                {sum.deals > 0 && <Line left={tx('Deals', 'עסקאות')} right={mk.on ? '' : `+${money(sum.deals)}`} />}
                 <Line left={tx('Estimated net', 'נטו משוער')} strong right={mk.money(net.net, '')} />
                 <Text style={styles.note}>
                   {tx(`2026 rates. Credit points: ${s.settings.points} as a resident${net.points.soldier ? `, plus 2 as a discharged soldier until ${monthName(s.settings.soldierTo)}` : ''}. Weekly overtime past 42 hours isn't counted. Your payslip has the final numbers.`,
@@ -1159,7 +1184,9 @@ function DealsCard({ s, y, m, now, showMonth }: { s: Store; y: number; m: number
   const all = sumDeals(s.deals);
   const known = sum.count - sum.noCost;
   const side = { textAlign: isHe() ? 'right' : 'left' } as const; // a Hebrew name in the English app stays in its column
-  const setPaid = (d: Deal) => { cheer(); s.commitDeals(s.deals.map(x => (x.id === d.id ? { ...x, paid: true } : x))); };
+  const income = dealsIncome(s.deals, `${y}-${pad(m + 1)}-`);
+  const setPaid = (d: Deal, paid: boolean) => { if (paid) cheer(); else tap(); s.commitDeals(s.deals.map(x => (x.id === d.id ? { ...x, paid } : x))); };
+  const owed = sum.owed > 0 && <Text style={styles.dealOwed}>{tx(`You're still owed ${cash(sum.owed)}`, `עוד מגיע לך ${cash(sum.owed)}`)}</Text>;
   return (
     <View style={[styles.board, styles.lift]}>
       <Pressable onPress={() => { tap(); setOpen(!open); }} style={styles.boardHead} accessibilityRole="button" accessibilityState={{ expanded: open }}>
@@ -1177,6 +1204,7 @@ function DealsCard({ s, y, m, now, showMonth }: { s: Store; y: number; m: number
               {nDeals(sum.count)}{known > 0 && <>, <Text style={{ color: sum.profit < 0 ? C.coral : C.green }}>{profitText(sum.profit)}</Text></>}
             </Text>
           )}
+      {!open && !hide && owed}
 
       {open && !hide && (
         <>
@@ -1192,7 +1220,11 @@ function DealsCard({ s, y, m, now, showMonth }: { s: Store; y: number; m: number
             <Text style={styles.note}>{sum.noCost === 1 ? tx('One deal has no cost written, so it isn\'t in the profit.', 'בעסקה אחת לא רשמת כמה עלה לך, ולכן היא לא נספרת ברווח.')
               : tx(`${sum.noCost} deals have no cost written, so they aren't in the profit.`, `ב-${sum.noCost} עסקאות לא רשמת כמה עלה לך, ולכן הן לא נספרות ברווח.`)}</Text>
           )}
-          {sum.owed > 0 && <Text style={styles.dealOwed}>{tx(`You're still owed ${cash(sum.owed)}`, `עוד מגיע לך ${cash(sum.owed)}`)}</Text>}
+          {sum.count > 0 && (
+            <Text style={styles.note}>{income > 0 ? tx(`${cash(income)} of profit went into this month's income.`, `רווח של ${cash(income)} נכנס להכנסה החודשית.`)
+              : tx('Profit joins the month\'s income once you mark that you got the money.', 'הרווח נכנס להכנסה החודשית אחרי שתסמן שקיבלת את הכסף.')}</Text>
+          )}
+          {owed}
 
           {list.map(d => {
             const p = profitOf(d);
@@ -1217,10 +1249,17 @@ function DealsCard({ s, y, m, now, showMonth }: { s: Store; y: number; m: number
                     <Text style={styles.link}>{tx('Edit', 'עריכה')}</Text>
                   </View>
                 </Pressable>
-                {!d.paid && (
-                  <View style={styles.dealUnpaid}>
-                    <Text style={styles.dealUnpaidTxt}>{tx('Not paid yet', 'עוד לא שולם')}</Text>
-                    <Pressable onPress={() => setPaid(d)} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx(`Mark ${d.item} as paid`, `סמן שהתשלום על ${d.item} התקבל`)}>
+                {d.paid ? (
+                  <View style={[styles.dealStrip, { backgroundColor: C.lilac }]}>
+                    <Text style={[styles.dealStripTxt, { color: C.ink }]}>{incomeOf(d) > 0 ? tx(`Money received, +${cash(incomeOf(d))} income`, `הכסף התקבל, ${cash(incomeOf(d))} להכנסה`) : tx('Money received', 'הכסף התקבל')}</Text>
+                    <Pressable onPress={() => setPaid(d, false)} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx(`Undo the payment for ${d.item}`, `בטל את סימון התשלום על ${d.item}`)}>
+                      <Text style={[styles.link, { fontSize: 14 }]}>{tx('Undo', 'בטל')}</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View style={styles.dealStrip}>
+                    <Text style={styles.dealStripTxt}>{tx('Not paid yet', 'עוד לא שולם')}</Text>
+                    <Pressable onPress={() => setPaid(d, true)} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx(`Mark ${d.item} as paid`, `סמן שהתשלום על ${d.item} התקבל`)}>
                       <Text style={[styles.link, { color: C.onBright, fontSize: 14 }]}>{tx('I got the money', 'קיבלתי את הכסף')}</Text>
                     </Pressable>
                   </View>
@@ -1262,7 +1301,7 @@ function DealSheet({ s, deal, now, close, onSaved }: { s: Store; deal: Deal | nu
   const [date, setDate] = useState(deal?.date ?? today);
   const [cost, setCost] = useState(deal && deal.cost !== null ? String(deal.cost) : '');
   const [price, setPrice] = useState(deal ? String(deal.price) : '');
-  const [paid, setPaid] = useState(deal?.paid ?? true);
+  const [paid, setPaid] = useState(deal?.paid ?? false);
   const [err, setErr] = useState('');
   const [confirmDel, setConfirmDel] = useState(false);
   const c = amount(cost), p = amount(price);
@@ -1313,7 +1352,7 @@ function DealSheet({ s, deal, now, close, onSaved }: { s: Store; deal: Deal | nu
               : <Text style={styles.dealResultHint}>{p ? tx('Write what it cost you to see the profit. If it was free, write 0.', 'כתוב כמה עלה לך כדי לראות את הרווח. אם קיבלת אותו בחינם, כתוב 0.') : tx('The profit shows up here.', 'הרווח יופיע כאן.')}</Text>}
           </View>
 
-          <Toggle label={tx('I got the money', 'קיבלתי את הכסף')} hint={tx('Turn off if they still owe you. The deal is marked until you get paid.', 'כבה אם עוד חייבים לך. העסקה תסומן עד שתקבל את הכסף.')}
+          <Toggle label={tx('I got the money', 'קיבלתי את הכסף')} hint={tx('Only then does the profit join your monthly income. You can also mark it later.', 'רק אז הרווח נכנס להכנסה החודשית. אפשר לסמן גם אחר כך.')}
             value={paid} onValue={setPaid} />
 
           {!!err && <Text style={styles.err} accessibilityRole="alert">{err}</Text>}
@@ -1484,7 +1523,7 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
       <Section title={tx('Monthly goal', 'יעד חודשי')}>
         <NumField key={`goal${s.settings.goal}`} label={tx('Goal for the month', 'היעד לחודש')} value={s.settings.goal} suffix="₪" width={110}
           onValue={n => set({ goal: Math.max(0, Math.round(n)) })} />
-        <Text style={styles.toggleHint}>{tx('Counts pay and tips before tax. Leave it at 0 to hide the goal.', 'נספרים שכר וטיפים לפני מס. השאר 0 כדי להסתיר את היעד.')}</Text>
+        <Text style={styles.toggleHint}>{tx('Counts pay and tips before tax, plus the profit from deals you got paid for. Leave it at 0 to hide the goal.', 'נספרים שכר וטיפים לפני מס, ורווח מעסקאות שקיבלת עליהן את הכסף. השאר 0 כדי להסתיר את היעד.')}</Text>
       </Section>
 
       <Section title={tx('After-tax estimate', 'הערכה אחרי מס')}>
@@ -1612,9 +1651,8 @@ function NotifySection({ s, now }: { s: Store; now: number }) {
   };
 
   let body: React.ReactNode;
-  if (!PUSH_URL) {
-    body = <Text style={styles.toggleHint}>{tx('Almost ready: the notification server isn\'t connected yet.', 'כמעט מוכן: שרת ההתראות עוד לא מחובר.')}</Text>;
-  } else if (!pushSupported() || !fromHomeScreen()) {
+  if (!PUSH_URL) return null; // no notification server connected, so there is nothing to turn on
+  if (!pushSupported() || !fromHomeScreen()) {
     body = <Text style={styles.toggleHint}>{tx('Open Clock In from its Home Screen icon to turn on notifications.', 'כדי להפעיל התראות, פתח את Clock In מהסמל שלו במסך הבית.')}</Text>;
   } else if (token) {
     body = (
@@ -1896,6 +1934,9 @@ function makeStyles() {
   pill: { flex: 1, borderRadius: 26, paddingVertical: 14, paddingHorizontal: 16 },
   pillNum: { fontFamily: F.black, fontSize: 26, color: C.ink },
   pillMoney: { fontFamily: F.black, fontSize: 20, color: C.green, marginTop: 1 },
+  target: { height: 48, justifyContent: 'center', alignItems: 'center' },
+  targetTxt: { fontFamily: F.black, fontSize: 16, color: C.ink, textAlign: 'center' },
+  targetSub: { fontFamily: F.medium, fontSize: 13, color: C.soft, textAlign: 'center' },
   pillSmall: { fontFamily: F.bold, fontSize: 15, color: C.ink, marginTop: 2 },
   pillLbl: { fontFamily: F.medium, fontSize: 13, color: C.ink, marginTop: 2 },
   bar: {
@@ -2067,11 +2108,11 @@ function makeStyles() {
   dealProfit: { borderRadius: 12, borderWidth: 2, borderColor: C.line, paddingVertical: 3, paddingHorizontal: 10, alignItems: 'center', minWidth: 62 },
   dealProfitLbl: { fontFamily: F.bold, fontSize: 11, color: C.ink },
   dealProfitTxt: { fontFamily: F.black, fontSize: 16, color: C.ink, fontVariant: ['tabular-nums'] },
-  dealUnpaid: {
+  dealStrip: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, backgroundColor: C.sun,
     borderTopWidth: 2, borderColor: C.line, paddingVertical: 7, paddingHorizontal: 12,
   },
-  dealUnpaidTxt: { fontFamily: F.black, fontSize: 14, color: C.onBright },
+  dealStripTxt: { flexShrink: 1, fontFamily: F.black, fontSize: 14, color: C.onBright },
   dealAdd: { marginTop: 12, borderRadius: 18, paddingVertical: 12, alignItems: 'center', borderWidth: 2.5, borderColor: C.ink, borderStyle: 'dashed' },
   dealAddTxt: { fontFamily: F.black, fontSize: 15, color: C.ink },
   dealLbl: { fontFamily: F.black, fontSize: 15, color: C.ink, marginTop: 14, marginBottom: 6 },

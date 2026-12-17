@@ -67,3 +67,22 @@ export function upcomingAlerts(d: Data, now: number): Alert[] {
   }
   return out.filter(a => a.at > now).sort((a, b) => a.at - b.at);
 }
+
+export type Target = { goal: boolean; amount: number; at: number | null; left: number };
+
+// The next thousand or the goal, whichever comes first, for the running shift: when it arrives if he stays,
+// or how much is left when this shift won't get there. Nothing once he clocks out.
+export function nextTarget(d: Data, now: number): Target | null {
+  const open = d.shifts.find(s => !s.end);
+  const job = open && d.jobs.find(j => j.id === open.jobId);
+  if (!open || !job || job.rate <= 0) return null;
+  const end = new Date(open.start).getTime() + FORGOT_AFTER;
+  if (now >= end) return null; // most likely a forgotten clock-out
+  const t = new Date(now);
+  const pay = monthSummary(d, t.getFullYear(), t.getMonth(), now).pay;
+  const thousand = (Math.floor(pay / 1000) + 1) * 1000;
+  const goal = d.settings.goal > pay && d.settings.goal <= thousand;
+  const amount = goal ? d.settings.goal : thousand;
+  const hit = upcomingAlerts(d, now).find(a => a.id === (goal ? 'goal' : `k${amount / 1000}`) && a.at <= end);
+  return { goal, amount, at: hit?.at ?? null, left: amount - pay };
+}
