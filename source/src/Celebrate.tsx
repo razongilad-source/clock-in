@@ -57,7 +57,7 @@ function Confetti({ big }: { big: boolean }) {
   );
 }
 
-export function Celebrate({ c, onClose, onRaiseGoal }: { c: Celebration; onClose: () => void; onRaiseGoal: () => void }) {
+export function Celebrate({ c, hidden, onClose, onRaiseGoal }: { c: Celebration; hidden?: boolean; onClose: () => void; onRaiseGoal: () => void }) {
   const reduced = useReducedMotion();
   const pop = useRef(new Animated.Value(reduced ? 1 : 0)).current;
   const goal = c.kind === 'goal';
@@ -68,11 +68,11 @@ export function Celebrate({ c, onClose, onRaiseGoal }: { c: Celebration; onClose
   }, [pop, reduced]);
 
   const amount = goal ? money(c.pay) : `₪${c.k},000`;
-  const big = goal ? amount : `₪${c.k}K`;
+  const big = hidden ? (goal ? 'Goal!' : 'Nice!') : goal ? amount : `₪${c.k}K`;
   const size = big.length <= 4 ? 72 : big.length <= 6 ? 58 : 48; // the web can't shrink text to fit
-  const title = goal ? 'Monthly goal reached!' : `${amount} this month`;
+  const title = goal ? 'Monthly goal reached!' : hidden ? 'A new milestone this month' : `${amount} this month`;
   const line = goal
-    ? `You set ${money(c.goal)} for ${c.month} and you made it${c.daysLeft > 0 ? `, with ${c.daysLeft} ${c.daysLeft === 1 ? 'day' : 'days'} to spare` : ', right on time'}.`
+    ? `You ${hidden ? 'reached the goal you set' : `set ${money(c.goal)}`} for ${c.month}${hidden ? '' : ' and you made it'}${c.daysLeft > 0 ? `, with ${c.daysLeft} ${c.daysLeft === 1 ? 'day' : 'days'} to spare` : ', right on time'}.`
     : c.k <= LINES.length ? LINES[c.k - 1] : 'Another thousand earned.';
 
   return (

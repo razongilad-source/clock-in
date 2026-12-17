@@ -6,6 +6,7 @@ export const C = {
   lilac: '#EDE7FF',
   white: '#FFFFFF',
   soft: '#6F63A8',
+  orange: '#FF9A1F',
 };
 export const F = {
   regular: 'Rubik_400Regular',

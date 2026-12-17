@@ -18,11 +18,13 @@ export function upcomingAlerts(d: Data, now: number): Alert[] {
   const job = d.jobs.find(j => j.id === open.jobId);
   const start = new Date(open.start).getTime();
   const out: Alert[] = [];
+  const hide = d.settings.privacy; // lock screen text without amounts or job names
+  const jobName = hide ? `Work ${Math.max(0, d.jobs.findIndex(j => j.id === open.jobId)) + 1}` : job?.name ?? 'work';
 
   const forgotAt = start + FORGOT_AFTER;
   if (forgotAt > now) {
     out.push({
-      id: 'forgot', at: forgotAt, tag: 'forgot', title: `Still at ${job?.name ?? 'work'}?`,
+      id: 'forgot', at: forgotAt, tag: 'forgot', title: `Still at ${jobName}?`,
       body: `You clocked in at ${hhmm(start)}, 12 hours ago. Open Clock In to set the time you left.`,
     });
   }
@@ -51,13 +53,15 @@ export function upcomingAlerts(d: Data, now: number): Alert[] {
       goalAt = firstAt(goal);
       out.push({
         id: 'goal', at: goalAt, tag: 'goal', title: 'Monthly goal reached! 🏆',
-        body: `You just passed your ${money(goal)} goal for ${MONTHS[m]}. Amazing.`,
+        body: hide ? `You just reached your goal for ${MONTHS[m]}. Amazing.` : `You just passed your ${money(goal)} goal for ${MONTHS[m]}. Amazing.`,
       });
     }
     for (let k = Math.max(Math.floor(payNow / 1000), rec?.k ?? 0) + 1; k * 1000 <= payEnd && out.length < 12; k++) {
       const at = firstAt(k * 1000);
       if (goalAt !== null && Math.abs(at - goalAt) < 60000) continue; // the goal message covers it
-      out.push({ id: `k${k}`, at, tag: `k${k}`, title: `₪${k},000 this month 🎉`, body: LINES[k - 1] ?? 'Another thousand earned.' });
+      out.push(hide
+        ? { id: `k${k}`, at, tag: `k${k}`, title: 'New milestone this month 🎉', body: 'Open Clock In to see it.' }
+        : { id: `k${k}`, at, tag: `k${k}`, title: `₪${k},000 this month 🎉`, body: LINES[k - 1] ?? 'Another thousand earned.' });
     }
   }
   return out.filter(a => a.at > now).sort((a, b) => a.at - b.at);

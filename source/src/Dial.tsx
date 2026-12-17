@@ -15,8 +15,8 @@ export function useReducedMotion() {
 }
 
 // The 3D button sits in a clock dial. Each tick is 15 minutes; lit ticks show the running shift (up to 12h).
-export function Dial({ size, active, hours, onPress, label, time }: {
-  size: number; active: boolean; hours: number; onPress: () => void; label: string; time: string;
+export function Dial({ size, active, armed, hours, onPress, label, time }: {
+  size: number; active: boolean; armed?: boolean; hours: number; onPress: () => void; label: string; time: string;
 }) {
   const reduced = useReducedMotion();
   const press = useRef(new Animated.Value(0)).current;
@@ -25,8 +25,9 @@ export function Dial({ size, active, hours, onPress, label, time }: {
   const depth = Math.round(B * 0.06);
   const R = size / 2 - 8;
   const lit = active ? Math.min(48, Math.floor(hours * 4) + 1) : 0;
-  const face = active ? C.coral : C.ink;
-  const side = active ? '#B93434' : '#150B3F';
+  // Orange while asking to confirm a clock out.
+  const face = armed ? C.orange : active ? C.coral : C.ink;
+  const side = armed ? '#B8640A' : active ? '#B93434' : '#150B3F';
 
   useEffect(() => {
     if (!active || reduced) { pulse.setValue(0); return; }
@@ -66,7 +67,7 @@ export function Dial({ size, active, hours, onPress, label, time }: {
       {active && !reduced && (
         <Animated.View pointerEvents="none" style={{
           position: 'absolute', left: (size - B) / 2, top, width: B, height: B, borderRadius: B / 2,
-          borderWidth: 6, borderColor: C.coral,
+          borderWidth: 6, borderColor: armed ? C.orange : C.coral,
           opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0] }),
           transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.22] }) }],
         }} />
@@ -91,8 +92,8 @@ export function Dial({ size, active, hours, onPress, label, time }: {
             position: 'absolute', top: 8, left: 8, right: 8, bottom: 8, borderRadius: B,
             borderWidth: 2, borderColor: 'rgba(255,255,255,0.12)',
           }} />
-          <Text style={[styles.bigTop, { fontSize: B * 0.16 }]}>{label}</Text>
-          <Text style={[styles.bigTime, { fontSize: B * 0.1 }]}>{time}</Text>
+          <Text style={[styles.bigTop, { fontSize: B * (armed ? 0.14 : 0.16) }, armed && { color: C.ink }]}>{label}</Text>
+          <Text style={[styles.bigTime, { fontSize: B * (armed ? 0.075 : 0.1) }, armed && { color: C.ink }]}>{time}</Text>
         </Animated.View>
       </Pressable>
     </View>
