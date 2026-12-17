@@ -19,6 +19,7 @@ export type Settings = {
   soldierTo: string;        // last eligible month, YYYY-MM
   pension: number;          // employee pension percent
   lastBackup: string | null;
+  pushToken: string | null; // proves this phone to the notification server
 };
 // Per-day values, key `${day}|${jobId}`
 export type DayMap = Record<string, number>;
@@ -35,7 +36,7 @@ export const JOB_COLORS = ['#19D3A2', '#FF5C5C', '#4DA3FF', '#FF7AC6', '#FFC933'
 export const defaultSettings: Settings = {
   name: 'Gilad', activeJobId: '', remind: true, hour: 7, minute: 30,
   goal: 0, points: 2.25, soldier: true, soldierFrom: '2025-07', soldierTo: '2028-06', pension: 0,
-  lastBackup: null,
+  lastBackup: null, pushToken: null,
 };
 
 export const jobDefaults = {

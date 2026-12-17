@@ -1,0 +1,11 @@
+{
+  // Clock In notification server. Runs on Cloudflare's free Workers plan.
+  "name": "clock-in-push",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-11-01",
+  "durable_objects": {
+    "bindings": [{ "name": "PUSH", "class_name": "PushBox" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PushBox"] }],
+  "observability": { "enabled": true }
+}

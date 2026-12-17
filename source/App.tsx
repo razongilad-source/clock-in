@@ -15,6 +15,10 @@ import {
   saveShifts, saveTips,
 } from './src/store';
 import { Celebrate, Celebration } from './src/Celebrate';
+import { upcomingAlerts } from './src/alerts';
+import {
+  PUSH_URL, disablePush, enablePush, fromHomeScreen, permission, pushSupported, registerWorker, scheduleAlerts, sendTest,
+} from './src/push';
 import {
   WEEKDAYS, dayKey, dayKeyOf, dayLabel, fmtClock, fmtDuration, hhmm, money, pad, shiftDay, shiftMs,
 } from './src/time';
@@ -60,6 +64,21 @@ function Root() {
   const [goalFocus, setGoalFocus] = useState(0);
   const slide = React.useRef(new Animated.Value(0)).current;
   const tick = Math.floor(now / 5000);
+  const minute = Math.floor(now / 60000);
+  const sentSig = React.useRef('');
+
+  React.useEffect(() => { if (!NATIVE) registerWorker(); }, []);
+
+  // Keep the notification server's list in step with the open shift: set at clock-in, cleared at clock-out.
+  React.useEffect(() => {
+    const token = data?.settings.pushToken;
+    if (!data || !token || !PUSH_URL) return;
+    const items = upcomingAlerts(data, Date.now());
+    const sig = JSON.stringify(items.map(i => [i.id, Math.round(i.at / 1000)]));
+    if (sig === sentSig.current) return;
+    sentSig.current = sig;
+    scheduleAlerts(token, items).catch(() => { sentSig.current = ''; });
+  }, [data, minute]);
 
   // Celebrate each thousand passed this month, and the monthly goal.
   // The first look at a month, changes made in Settings, and goal edits are recorded without a pop-up.
@@ -842,6 +861,8 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
         </Section>
       )}
 
+      {!NATIVE && <NotifySection s={s} now={now} />}
+
       <Text style={styles.label}>Your name</Text>
       <TextInput value={s.settings.name} onChangeText={v => set({ name: v })} style={styles.field} accessibilityLabel="Your name" />
 
@@ -857,6 +878,81 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
         </>
       )}
     </ScrollView>
+  );
+}
+
+function NotifySection({ s, now }: { s: Store; now: number }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const token = s.settings.pushToken;
+  const perm = permission();
+  const next = token ? upcomingAlerts(s, now)[0] : undefined;
+
+  const turnOn = async () => {
+    setBusy(true); setMsg(null);
+    try {
+      const t = await enablePush(token);
+      s.commitSettings({ ...s.settings, pushToken: t });
+      await sendTest(t);
+      setMsg({ ok: true, text: 'Notifications are on. A test message is on its way.' }); cheer();
+    } catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
+    setBusy(false);
+  };
+  const test = async () => {
+    if (!token) return;
+    setBusy(true); setMsg(null);
+    try {
+      const r = await sendTest(token);
+      setMsg(r.ok ? { ok: true, text: 'Test sent. It should arrive in a few seconds.' } : { ok: false, text: 'Apple turned the test down. Turn notifications off and on again.' });
+    } catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
+    setBusy(false);
+  };
+  const turnOff = async () => {
+    if (!token) return;
+    setBusy(true); await disablePush(token);
+    s.commitSettings({ ...s.settings, pushToken: null });
+    setMsg({ ok: true, text: 'Notifications are off.' }); setBusy(false);
+  };
+
+  let body: React.ReactNode;
+  if (!PUSH_URL) {
+    body = <Text style={styles.toggleHint}>Almost ready: the notification server isn't connected yet.</Text>;
+  } else if (!pushSupported() || !fromHomeScreen()) {
+    body = <Text style={styles.toggleHint}>Open Clock In from its Home Screen icon to turn on notifications.</Text>;
+  } else if (token) {
+    body = (
+      <>
+        <Text style={styles.toggleHint}>
+          On. Your iPhone gets a notification at every thousand this month, when you reach your goal, and if you're still clocked in after 12 hours, even when the app is closed.
+        </Text>
+        {next && <Text style={styles.restNext}>Next: {next.id === 'goal' ? 'your goal' : next.id === 'forgot' ? 'the 12-hour check' : `₪${next.id.slice(1)},000`}, {dayLabel(next.at)}</Text>}
+        <View style={styles.btnRow}>
+          <Pressable onPress={test} disabled={busy} style={[styles.smallBtn, { backgroundColor: C.ink, flex: 1 }]}>
+            <Text style={[styles.smallBtnTxt, { color: C.sun }]}>Send a test</Text>
+          </Pressable>
+          <Pressable onPress={turnOff} disabled={busy} style={[styles.smallBtn, { flex: 1 }]}><Text style={styles.smallBtnTxt}>Turn off</Text></Pressable>
+        </View>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        <Text style={styles.toggleHint}>
+          {perm === 'denied'
+            ? 'Notifications are blocked. Turn them on in iPhone Settings, Notifications, Clock In, then tap below.'
+            : 'Get a notification at every thousand this month, when you reach your goal, and if you forget to clock out, even when the app is closed.'}
+        </Text>
+        <Pressable onPress={turnOn} disabled={busy} style={[styles.btn, styles.lift, busy && { opacity: 0.6 }]}>
+          <Text style={styles.btnTxt}>{busy ? 'Turning on...' : 'Turn on notifications'}</Text>
+        </Pressable>
+      </>
+    );
+  }
+  return (
+    <Section title="Notifications">
+      {body}
+      {msg && <Text style={[styles.okMsg, !msg.ok && { color: C.coral }]}>{msg.text}</Text>}
+    </Section>
   );
 }
 
