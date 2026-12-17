@@ -162,13 +162,13 @@ export function TimeWheel({ label, h, m, onChange, tint }: {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = () => StyleSheet.create({
   row: { height: ROW, alignItems: 'center', justifyContent: 'center', backfaceVisibility: 'hidden' },
   num: { fontFamily: F.black, fontSize: 25, color: C.ink, fontVariant: ['tabular-nums'] },
   card: {
     flex: 1, minWidth: 0, backgroundColor: C.white, borderRadius: 24, paddingTop: 10, paddingBottom: 6,
-    borderWidth: 3, borderColor: C.ink, alignItems: 'center',
-    shadowColor: C.ink, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 1, shadowRadius: 0,
+    borderWidth: 3, borderColor: C.line, alignItems: 'center',
+    shadowColor: C.line, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 1, shadowRadius: 0,
   },
   cardLabel: { fontFamily: F.black, fontSize: 15, color: C.ink },
   // Hours stay on the left of the minutes in Hebrew too.
@@ -179,3 +179,5 @@ const styles = StyleSheet.create({
   },
   colon: { fontFamily: F.black, fontSize: 25, color: C.ink, marginTop: -4, width: 12, textAlign: 'center' },
 });
+let styles = makeStyles();
+export const restyleWheel = () => { styles = makeStyles(); };

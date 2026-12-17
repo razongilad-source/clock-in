@@ -26,8 +26,8 @@ export function Dial({ size, active, armed, hours, onPress, label, time }: {
   const R = size / 2 - 8;
   const lit = active ? Math.min(48, Math.floor(hours * 4) + 1) : 0;
   // Orange while asking to confirm a clock out.
-  const face = armed ? C.orange : active ? C.coral : C.ink;
-  const side = armed ? '#B8640A' : active ? '#B93434' : '#150B3F';
+  const face = armed ? C.orange : active ? C.coral : C.dialFace;
+  const side = armed ? '#B8640A' : active ? '#B93434' : C.dialSide;
 
   useEffect(() => {
     if (!active || reduced) { pulse.setValue(0); return; }
@@ -61,7 +61,7 @@ export function Dial({ size, active, armed, hours, onPress, label, time }: {
       {ticks.map(t => (
         <View key={t.i} style={{
           position: 'absolute', left: t.left, top: t.top, width: t.w, height: t.h, borderRadius: t.w,
-          backgroundColor: t.i < lit ? C.ink : 'rgba(43,27,110,0.18)', transform: [{ rotate: t.rot }],
+          backgroundColor: t.i < lit ? C.tick : C.tickOff, transform: [{ rotate: t.rot }],
         }} />
       ))}
       {active && !reduced && (
@@ -74,13 +74,13 @@ export function Dial({ size, active, armed, hours, onPress, label, time }: {
       )}
       <View style={{
         position: 'absolute', left: (size - B) / 2, top: top + depth, width: B, height: B,
-        borderRadius: B / 2, backgroundColor: side, borderWidth: 5, borderColor: C.ink,
+        borderRadius: B / 2, backgroundColor: side, borderWidth: 5, borderColor: C.line,
       }} />
       <Pressable onPress={onPress} onPressIn={() => to(1)} onPressOut={() => to(0)}
         accessibilityRole="button" accessibilityLabel={label}
         style={{ position: 'absolute', left: (size - B) / 2, top, width: B, height: B + depth }}>
         <Animated.View style={{
-          width: B, height: B, borderRadius: B / 2, backgroundColor: face, borderWidth: 5, borderColor: C.ink,
+          width: B, height: B, borderRadius: B / 2, backgroundColor: face, borderWidth: 5, borderColor: C.line,
           alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
           transform: [{ translateY: press.interpolate({ inputRange: [0, 1], outputRange: [0, depth - 2] }) }],
         }}>
@@ -92,8 +92,8 @@ export function Dial({ size, active, armed, hours, onPress, label, time }: {
             position: 'absolute', top: 8, left: 8, right: 8, bottom: 8, borderRadius: B,
             borderWidth: 2, borderColor: 'rgba(255,255,255,0.12)',
           }} />
-          <Text style={[styles.bigTop, { fontSize: B * (armed ? 0.14 : 0.16) }, armed && { color: C.ink }]}>{label}</Text>
-          <Text style={[styles.bigTime, { fontSize: B * (armed ? 0.075 : 0.1) }, armed && { color: C.ink }]}>{time}</Text>
+          <Text style={[styles.bigTop, { fontSize: B * (armed ? 0.14 : 0.16) }, armed && { color: C.onBright }]}>{label}</Text>
+          <Text style={[styles.bigTime, { fontSize: B * (armed ? 0.075 : 0.1) }, armed && { color: C.onBright }]}>{time}</Text>
         </Animated.View>
       </Pressable>
     </View>
@@ -118,13 +118,12 @@ export function Toast({ text, onDone }: { text: string; onDone: () => void }) {
   );
 }
 
-const lift = {
-  borderWidth: 3, borderColor: C.ink,
-  shadowColor: C.ink, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 1, shadowRadius: 0,
-};
-const styles = StyleSheet.create({
-  lift,
-  bigTop: { fontFamily: F.black, color: C.white },
+const makeStyles = () => StyleSheet.create({
+  lift: {
+    borderWidth: 3, borderColor: C.line,
+    shadowColor: C.line, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 1, shadowRadius: 0,
+  },
+  bigTop: { fontFamily: F.black, color: C.pure },
   bigTime: { fontFamily: F.bold, color: C.sun, marginTop: 2 },
   toast: {
     position: 'absolute', top: 4, left: 18, right: 18, backgroundColor: C.white, borderRadius: 20,
@@ -132,3 +131,5 @@ const styles = StyleSheet.create({
   },
   toastText: { fontFamily: F.bold, fontSize: 16, color: C.ink, textAlign: 'center' },
 });
+let styles = makeStyles();
+export const restyleDial = () => { styles = makeStyles(); };

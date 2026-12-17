@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View,
+  Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useColorScheme, useWindowDimensions, View,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -9,12 +9,12 @@ import {
   useFonts, Rubik_400Regular, Rubik_500Medium, Rubik_700Bold, Rubik_900Black,
 } from '@expo-google-fonts/rubik';
 import { FrankRuhlLibre_500Medium } from '@expo-google-fonts/frank-ruhl-libre';
-import { C, F } from './src/theme';
+import { C, F, applyScheme, isDark } from './src/theme';
 import {
   Data, DayMap, Job, JOB_COLORS, Milestone, OffKind, OffMap, Payslips, Settings, Shift, loadAll, newJob, saveBreaks, saveJobs,
   saveMilestones, saveOff, savePayslips, saveSettings, saveShifts, saveTips,
 } from './src/store';
-import { Celebrate, Celebration } from './src/Celebrate';
+import { Celebrate, Celebration, restyleCelebrate } from './src/Celebrate';
 import { upcomingAlerts } from './src/alerts';
 import {
   PUSH_URL, disablePush, enablePush, fromHomeScreen, permission, pushSupported, registerWorker, scheduleAlerts, sendTest,
@@ -33,8 +33,8 @@ import { canBackup, pickBackup, readBackup, restoreBackup, saveBackup, shareFile
 import { makeMonthReport } from './src/report';
 import { scheduleMorning } from './src/notify';
 import { quoteOfDay } from './src/quotes';
-import { TimeWheel } from './src/Wheel';
-import { Dial, Toast } from './src/Dial';
+import { TimeWheel, restyleWheel } from './src/Wheel';
+import { Dial, Toast, restyleDial } from './src/Dial';
 
 type Tab = 'clock' | 'month' | 'settings';
 const TABS: Tab[] = ['clock', 'month', 'settings'];
@@ -61,6 +61,10 @@ type Store = Data & {
 
 function Root() {
   const insets = useSafeAreaInsets();
+  // Follow the iPhone's light or dark appearance. Swapping the palette rebuilds every style sheet,
+  // and the key on the root view below redraws the screen with them.
+  const scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
+  if (isDark() !== (scheme === 'dark')) { applyScheme(scheme === 'dark'); restyleAll(); }
   const [tab, setTab] = useState<Tab>('clock');
   const [data, setData] = useState<Data | null>(null);
   const [now, setNow] = useState(Date.now());
@@ -142,13 +146,13 @@ function Root() {
     reload: async () => { setData(await loadAll()); },
   }, [data]);
 
-  if (!store) return <View style={{ flex: 1, backgroundColor: C.sun }} />;
+  if (!store) return <View style={{ flex: 1, backgroundColor: C.clockBg }} />;
   setLang(store.settings.lang);
 
   return (
-    <View key={store.settings.lang} {...({ dir: he ? 'rtl' : 'ltr', lang: store.settings.lang } as object)}
-      style={{ flex: 1, backgroundColor: tab === 'clock' ? C.sun : C.lilac }}>
-      <StatusBar style="dark" />
+    <View key={store.settings.lang + scheme} {...({ dir: he ? 'rtl' : 'ltr', lang: store.settings.lang } as object)}
+      style={{ flex: 1, backgroundColor: tab === 'clock' ? C.clockBg : C.lilac }}>
+      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
       <View style={{ flex: 1, paddingTop: insets.top + 6 }}>
         {tab === 'clock' && <ClockScreen s={store} now={now} goSettings={() => setTab('settings')} />}
         {tab === 'month' && <MonthScreen key={goalFocus} s={store} now={now} editGoal={goalFocus > 0} />}
@@ -164,7 +168,7 @@ function Root() {
           {TABS.map(k => (
             <Pressable key={k} onPress={() => { tap(); setTab(k); }} style={styles.tab}
               accessibilityRole="tab" accessibilityState={{ selected: tab === k }}>
-              <Text style={[styles.tabText, tab === k && { color: C.ink }]}>{tabLabel(k)}</Text>
+              <Text style={[styles.tabText, tab === k && { color: C.onBright }]}>{tabLabel(k)}</Text>
             </Pressable>
           ))}
         </View>
@@ -196,7 +200,7 @@ function HideBtn({ s, style }: { s: Store; style?: object }) {
   return (
     <Pressable onPress={() => { tap(); s.commitSettings({ ...s.settings, privacy: !on }); }} hitSlop={8}
       accessibilityRole="switch" accessibilityState={{ checked: on }} accessibilityLabel={tx('Hide amounts, hours and job names', 'הסתר סכומים, שעות ושמות עבודות')}
-      style={[styles.hideBtn, on && { backgroundColor: C.ink }, style]}>
+      style={[styles.hideBtn, on && { backgroundColor: C.deep }, style]}>
       <View style={[styles.hideEye, on && { borderColor: C.sun }]}>
         <View style={[styles.hidePupil, on && { backgroundColor: C.sun }]} />
         {on && <View style={styles.hideSlash} />}
@@ -214,7 +218,7 @@ function LangBtn({ s }: { s: Store }) {
     <View style={[styles.langBtn, { direction: 'ltr' }]} accessibilityRole="radiogroup" accessibilityLabel={tx('Language', 'שפה')}>
       {(['en', 'he'] as const).map(l => (
         <Pressable key={l} onPress={() => pick(l)} hitSlop={6} accessibilityRole="radio" accessibilityState={{ selected: cur === l }}
-          accessibilityLabel={l === 'en' ? 'English' : 'עברית'} style={[styles.langOpt, cur === l && { backgroundColor: C.ink }]}>
+          accessibilityLabel={l === 'en' ? 'English' : 'עברית'} style={[styles.langOpt, cur === l && { backgroundColor: C.deep }]}>
           <Text style={[styles.langTxt, cur === l && { color: C.sun }]}>{l === 'en' ? 'EN' : 'עב'}</Text>
         </Pressable>
       ))}
@@ -241,7 +245,7 @@ function QuoteCard({ q }: { q: { text: string; source: string; meaning: string }
 function InfoBtn({ open, onPress, label }: { open: boolean; onPress: () => void; label: string }) {
   return (
     <Pressable onPress={() => { tap(); onPress(); }} hitSlop={10} accessibilityRole="button" accessibilityLabel={label}
-      accessibilityState={{ expanded: open }} style={[styles.infoBtn, open && { backgroundColor: C.white }]}>
+      accessibilityState={{ expanded: open }} style={[styles.infoBtn, open && { backgroundColor: C.mint }]}>
       <Text style={styles.infoTxt}>i</Text>
     </Pressable>
   );
@@ -260,7 +264,7 @@ function Line({ left, mid, right, strong }: { left: string; mid?: string; right?
 function Bar({ value, goal, dark }: { value: number; goal: number; dark?: boolean }) {
   const pct = Math.max(0, Math.min(1, goal ? value / goal : 0));
   return (
-    <View style={[styles.bar, dark && { backgroundColor: 'rgba(255,255,255,0.18)', borderColor: C.lilac }]}
+    <View style={[styles.bar, dark && { backgroundColor: 'rgba(255,255,255,0.18)', borderColor: C.onDeep }]}
       accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: Math.round(pct * 100) }}>
       <View style={[styles.barFill, { width: `${pct * 100}%`, backgroundColor: pct >= 1 ? C.mint : C.sun }]} />
     </View>
@@ -408,7 +412,7 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
         </Text>
         {!fixing && (
           <View style={styles.btnRow}>
-            <Pressable onPress={startFix} style={[styles.smallBtn, { backgroundColor: C.ink }]}>
+            <Pressable onPress={startFix} style={[styles.smallBtn, { backgroundColor: C.deep }]}>
               <Text style={[styles.smallBtnTxt, { color: C.sun }]}>{tx('Set out time', 'רשום שעת יציאה')}</Text>
             </Pressable>
             <Pressable onPress={() => setDismissed(forgot.id)} style={styles.smallBtn}>
@@ -459,8 +463,8 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
                 onPress={() => { tap(); s.commitSettings({ ...s.settings, activeJobId: j.id }); }}
                 style={[styles.chip, on && { backgroundColor: j.color }, !!open && !on && { opacity: 0.4 }]}
                 accessibilityRole="radio" accessibilityState={{ selected: on, disabled: !!open }}>
-                <View style={[styles.chipDot, { backgroundColor: on ? C.white : j.color }]} />
-                <Text style={styles.chipText}>{mk.job(j)}</Text>
+                <View style={[styles.chipDot, { backgroundColor: on ? C.pure : j.color }]} />
+                <Text style={[styles.chipText, on && { color: C.onBright }]}>{mk.job(j)}</Text>
               </Pressable>
             );
           })}
@@ -497,16 +501,16 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
           <Text style={styles.pillLbl}>{breakToday > 0 ? (mk.on ? tx('after the break', 'אחרי ההפסקה') : tx(`today, after ${breakToday}m break`, `היום, אחרי ${breakToday} ד׳ הפסקה`)) : mk.on ? tx('so far', 'עד עכשיו') : tx('today', 'היום')}</Text>
         </View>
         <View style={[styles.pill, styles.lift, { backgroundColor: C.mint }]}>
-          <Text style={[styles.pillNum, mk.on && styles.pillMasked]}>{anyRate ? mk.money(month.pay, tx('Month pay', 'שכר החודש')) : mk.dur(month.netMs, tx('Month hours', 'שעות החודש'))}</Text>
+          <Text style={[styles.pillNum, mk.on && styles.pillMasked, { color: C.onBright }]}>{anyRate ? mk.money(month.pay, tx('Month pay', 'שכר החודש')) : mk.dur(month.netMs, tx('Month hours', 'שעות החודש'))}</Text>
           {s.settings.goal > 0 ? (
             <>
               <Bar value={month.pay} goal={s.settings.goal} />
-              <Text style={styles.pillLbl}>{mk.on ? tx('Progress to your goal', 'התקדמות ליעד') : tx(`${Math.round((month.pay / s.settings.goal) * 100)}% of ${money(s.settings.goal)}`, `${Math.round((month.pay / s.settings.goal) * 100)}% מתוך ${money(s.settings.goal)}`)}</Text>
+              <Text style={[styles.pillLbl, { color: C.onBright }]}>{mk.on ? tx('Progress to your goal', 'התקדמות ליעד') : tx(`${Math.round((month.pay / s.settings.goal) * 100)}% of ${money(s.settings.goal)}`, `${Math.round((month.pay / s.settings.goal) * 100)}% מתוך ${money(s.settings.goal)}`)}</Text>
             </>
           ) : (
             <>
-              <Text style={styles.pillSmall}>{mk.dur(month.netMs, tx('Hours this month', 'שעות החודש'))}</Text>
-              <Text style={styles.pillLbl}>{tx(`${mName(d.getMonth())} so far`, `${mName(d.getMonth())} עד עכשיו`)}</Text>
+              <Text style={[styles.pillSmall, { color: C.onBright }]}>{mk.dur(month.netMs, tx('Hours this month', 'שעות החודש'))}</Text>
+              <Text style={[styles.pillLbl, { color: C.onBright }]}>{tx(`${mName(d.getMonth())} so far`, `${mName(d.getMonth())} עד עכשיו`)}</Text>
             </>
           )}
         </View>
@@ -532,7 +536,7 @@ function TipsPrompt({ s, day, job, name, done }: { s: Store; day: string; job: J
         <Text style={styles.shekel}>₪</Text>
         <TextInput value={v} onChangeText={setV} keyboardType="decimal-pad" placeholder="0" placeholderTextColor={C.soft}
           style={[styles.tipsInput, { flex: 1 }]} accessibilityLabel={tx(`Tips at ${name}`, `טיפים ב${name}`)} onSubmitEditing={save} />
-        <Pressable onPress={save} style={[styles.smallBtn, { backgroundColor: C.ink }]}>
+        <Pressable onPress={save} style={[styles.smallBtn, { backgroundColor: C.deep }]}>
           <Text style={[styles.smallBtnTxt, { color: C.sun }]}>{tx('Save', 'שמור')}</Text>
         </Pressable>
         <Pressable onPress={done} style={styles.smallBtn}><Text style={styles.smallBtnTxt}>{tx('Skip', 'דלג')}</Text></Pressable>
@@ -600,10 +604,10 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
         <View style={styles.cardRule} />
         {goalEdit !== null ? (
           <View style={[styles.btnRow, { marginTop: 0 }]}>
-            <Text style={[styles.shekel, { color: C.lilac }]}>₪</Text>
+            <Text style={[styles.shekel, { color: C.onDeep }]}>₪</Text>
             <TextInput value={goalEdit} onChangeText={setGoalEdit} keyboardType="number-pad" autoFocus onSubmitEditing={saveGoal}
               style={[styles.tipsInput, { flex: 1 }]} placeholder={tx('Monthly goal', 'יעד חודשי')} placeholderTextColor={C.soft} accessibilityLabel={tx('Monthly goal', 'יעד חודשי')} />
-            <Pressable onPress={saveGoal} style={[styles.smallBtn, { backgroundColor: C.sun }]}><Text style={styles.smallBtnTxt}>{tx('Save', 'שמור')}</Text></Pressable>
+            <Pressable onPress={saveGoal} style={[styles.smallBtn, { backgroundColor: C.sun }]}><Text style={[styles.smallBtnTxt, { color: C.onBright }]}>{tx('Save', 'שמור')}</Text></Pressable>
           </View>
         ) : s.settings.goal > 0 ? (
           <Pressable onPress={() => setGoalEdit(String(s.settings.goal))} accessibilityRole="button" accessibilityLabel={tx('Edit monthly goal', 'ערוך את היעד החודשי')}>
@@ -666,8 +670,8 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
             <Pressable key={i} style={styles.cell} onPress={() => { tap(); setSel(key); }}
               accessibilityLabel={`${n} ${mName(m)}${offOnly ? (offMark === '🤒' ? tx(', sick day', ', יום מחלה') : tx(', vacation', ', חופשה')) : worked ? (mk.on ? tx(', worked', ', עבדת') : `, ${fmtDuration(det.netMs)}, ${money(det.pay)}`) : ''}`}>
               <View style={[styles.dayBox, { backgroundColor: lead }, holiday && !worked && styles.holidayBox, worked && styles.dayLift, isToday && styles.today]}>
-                <Text style={styles.dayNum}>{n}</Text>
-                {offOnly ? <Text style={styles.dayEmoji}>{offMark}</Text> : worked && <Text style={styles.dayAmt} numberOfLines={1}>
+                <Text style={[styles.dayNum, lead !== C.white && { color: C.onBright }]}>{n}</Text>
+                {offOnly ? <Text style={styles.dayEmoji}>{offMark}</Text> : worked && <Text style={[styles.dayAmt, lead !== C.white && { color: C.onBright }]} numberOfLines={1}>
                   {mk.on ? tx('Pay', 'שכר') : anyRate ? money(det.pay) : (det.netMs / 3600000).toFixed(1)}
                 </Text>}
                 {worked && (det.rows.length > 1 || rest) && (
@@ -706,7 +710,8 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
   );
 }
 
-const TONE: Record<BoardItem['tone'], string> = { paid: C.sun, day: C.lilac, goal: C.mint, note: C.white };
+const tone = (t: BoardItem['tone']) => ({ paid: C.sun, day: C.lilac, goal: C.mint, note: C.white })[t];
+const toneText = (t: BoardItem['tone']) => (t === 'paid' || t === 'goal' ? C.onBright : C.ink);
 
 // The "This month" board opens and closes. Closed, it keeps the first item's headline in view.
 function Board({ items, onGo, open, setOpen }: { items: BoardItem[]; onGo: (dir: number) => void; open: boolean; setOpen: (v: boolean) => void }) {
@@ -718,7 +723,7 @@ function Board({ items, onGo, open, setOpen }: { items: BoardItem[]; onGo: (dir:
         accessibilityLabel={tx(open ? 'This month, tap to close' : 'This month, tap to open', open ? 'החודש, לחץ כדי לסגור' : 'החודש, לחץ כדי לפתוח')}>
         <Text style={[styles.boardTitle, { flex: 1, marginBottom: 0 }]}>{tx('This month', 'החודש')}</Text>
         {items.length > 1 && <Text style={styles.boardCount}>{open ? tx('Show less', 'פחות') : tx(`${items.length} notes`, `${items.length} עדכונים`)}</Text>}
-        <View style={[styles.boardToggle, open && { backgroundColor: C.ink }]}>
+        <View style={[styles.boardToggle, open && { backgroundColor: C.deep }]}>
           <Text style={[styles.boardToggleTxt, open && { color: C.sun }]}>{open ? '−' : '+'}</Text>
         </View>
       </Pressable>
@@ -728,8 +733,8 @@ function Board({ items, onGo, open, setOpen }: { items: BoardItem[]; onGo: (dir:
           <Pressable key={it.key} disabled={!it.go && open} onPress={() => (it.go ? onGo(it.go) : !open && setOpen(true))}
             accessibilityRole={it.go || !open ? 'button' : undefined}
             style={[styles.boardRow, i > 0 && styles.boardRule]}>
-            <View style={[styles.boardChip, { backgroundColor: TONE[it.tone] }]}>
-              <Text style={styles.boardChipTxt} numberOfLines={1}>{it.chip}</Text>
+            <View style={[styles.boardChip, { backgroundColor: tone(it.tone) }]}>
+              <Text style={[styles.boardChipTxt, { color: toneText(it.tone) }]} numberOfLines={1}>{it.chip}</Text>
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.boardItemTitle}>{it.title}</Text>
@@ -812,7 +817,7 @@ function SlipJob({ s, p, ym, y, m, named }: { s: Store; p: MonthJob; ym: string;
       </View>
       {g > 0 && (
         <View style={[styles.slipVerdict, { backgroundColor: close ? C.mint : diff < 0 ? C.coral : C.sun }]}>
-          <Text style={[styles.slipVerdictTxt, !close && diff < 0 && { color: C.white }]}>
+          <Text style={[styles.slipVerdictTxt, !close && diff < 0 && { color: C.pure }]}>
             {close ? tx(`Matches your hours, within ${money(Math.abs(diff))}.`, `תואם לשעות שלך, בהפרש של עד ${money(Math.abs(diff))}.`)
               : diff < 0 ? tx(`${money(-diff)} less than your hours. Compare the lines below with the payslip: overtime, Shabbat hours, travel and holiday pay are the usual gaps.`,
                 `${money(-diff)} פחות מהשעות שלך. השווה את השורות למטה לתלוש: שעות נוספות, שעות שבת, נסיעות ודמי חגים הם הפערים הנפוצים.`)
@@ -865,7 +870,7 @@ function ReportBtn({ s, y, m }: { s: Store; y: number; m: number }) {
     <View style={{ marginTop: 18 }}>
       <Pressable onPress={ready ? share : make} disabled={state === 'making'}
         style={[styles.btn, styles.lift, { marginTop: 0 }, ready && { backgroundColor: C.mint }, state === 'making' && { opacity: 0.6 }]} accessibilityRole="button">
-        <Text style={[styles.btnTxt, ready && { color: C.ink }]}>
+        <Text style={[styles.btnTxt, ready && { color: C.onBright }]}>
           {ready ? tx('Share the PDF', 'שתף את ה-PDF') : state === 'making' ? tx('Making the PDF...', 'יוצר PDF...') : tx(`Make a PDF of ${mName(m)}`, `צור PDF של ${mName(m)}`)}
         </Text>
       </Pressable>
@@ -953,7 +958,7 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
             <View style={styles.holRow}>
               {dayHols.map(h => (
                 <View key={h.name} style={[styles.holChip, h.paid && { backgroundColor: C.sun }]}>
-                  <Text style={styles.holChipTxt}>{holName(h)}{h.paid ? tx(', paid holiday', ', חג בתשלום') : ''}</Text>
+                  <Text style={[styles.holChipTxt, h.paid && { color: C.onBright }]}>{holName(h)}{h.paid ? tx(', paid holiday', ', חג בתשלום') : ''}</Text>
                 </View>
               ))}
             </View>
@@ -1046,7 +1051,7 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
                         <Pressable key={kind} onPress={() => setOff(j, on ? null : kind)} accessibilityRole="radio" accessibilityState={{ selected: on }}
                           accessibilityLabel={`${kind === 'vacation' ? tx('Vacation', 'חופשה') : tx('Sick day', 'יום מחלה')}${s.jobs.length > 1 ? tx(` at ${mk.job(j)}`, ` ב${mk.job(j)}`) : ''}`}
                           style={[styles.offChip, on && { backgroundColor: kind === 'vacation' ? C.mint : C.coral }]}>
-                          <Text style={[styles.offChipTxt, on && kind === 'sick' && { color: C.white }]}>{kind === 'vacation' ? `🌴 ${tx('Vacation', 'חופשה')}` : `🤒 ${tx('Sick', 'מחלה')}`}</Text>
+                          <Text style={[styles.offChipTxt, on && { color: kind === 'sick' ? C.pure : C.onBright }]}>{kind === 'vacation' ? `🌴 ${tx('Vacation', 'חופשה')}` : `🤒 ${tx('Sick', 'מחלה')}`}</Text>
                         </Pressable>
                       );
                     })}
@@ -1064,14 +1069,14 @@ function DaySheet({ day, s, now, close }: { day: string; s: Store; now: number; 
                 <Pressable key={j.id} onPress={() => pickJob(j.id)}
                   style={[styles.chip, j.id === jobId && { backgroundColor: j.color }]}
                   accessibilityRole="radio" accessibilityState={{ selected: j.id === jobId }}>
-                  <View style={[styles.chipDot, { backgroundColor: j.id === jobId ? C.white : j.color }]} />
-                  <Text style={styles.chipText}>{mk.job(j)}</Text>
+                  <View style={[styles.chipDot, { backgroundColor: j.id === jobId ? C.pure : j.color }]} />
+                  <Text style={[styles.chipText, j.id === jobId && { color: C.onBright }]}>{mk.job(j)}</Text>
                 </Pressable>
               ))}
             </View>
           )}
           <View style={styles.addRow}>
-            <TimeWheel label={tx('In', 'כניסה')} h={times.ih} m={times.im} tint={C.sun}
+            <TimeWheel label={tx('In', 'כניסה')} h={times.ih} m={times.im} tint={C.inBand}
               onChange={(h, mi) => { setTimes(t => ({ ...t, ih: h, im: mi })); setErr(''); }} />
             <TimeWheel label={tx('Out', 'יציאה')} h={times.oh} m={times.om} tint={C.lilac}
               onChange={(h, mi) => { setTimes(t => ({ ...t, oh: h, om: mi })); setErr(''); }} />
@@ -1099,7 +1104,7 @@ function ConfirmDelete({ what, onYes, onNo }: { what: string; onYes: () => void;
       <Text style={styles.confirmTxt}>{what}</Text>
       <View style={styles.btnRow}>
         <Pressable onPress={() => { thump(); onYes(); }} style={[styles.smallBtn, { backgroundColor: C.coral, flex: 1 }]} accessibilityRole="button">
-          <Text style={[styles.smallBtnTxt, { color: C.white }]}>{tx("Yes, I'm sure", 'כן, אני בטוח')}</Text>
+          <Text style={[styles.smallBtnTxt, { color: C.pure }]}>{tx("Yes, I'm sure", 'כן, אני בטוח')}</Text>
         </Pressable>
         <Pressable onPress={() => { tap(); onNo(); }} style={[styles.smallBtn, { flex: 1 }]} accessibilityRole="button">
           <Text style={styles.smallBtnTxt}>{tx('No, go back', 'לא, חזור')}</Text>
@@ -1163,8 +1168,8 @@ function Toggle({ label, hint, value, onValue }: { label: string; hint?: string;
         <Text style={styles.toggleTxt}>{label}</Text>
         {!!hint && <Text style={styles.toggleHint}>{hint}</Text>}
       </View>
-      <Switch value={value} onValueChange={v => { tap(); onValue(v); }} trackColor={{ true: C.mint, false: '#CFC8EC' }}
-        thumbColor={C.white} accessibilityLabel={label} />
+      <Switch value={value} onValueChange={v => { tap(); onValue(v); }} trackColor={{ true: C.mint, false: C.track }}
+        thumbColor={C.pure} accessibilityLabel={label} />
     </View>
   );
 }
@@ -1260,7 +1265,7 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
             {tx('Your hours are saved only on this phone. ', 'השעות שמורות רק בטלפון הזה. ')}{lastBackup ? tx(`Last backup: ${new Date(lastBackup).toLocaleDateString('en-GB')}.`, `גיבוי אחרון: ${new Date(lastBackup).toLocaleDateString('en-GB')}.`) : tx('No backup yet.', 'עוד אין גיבוי.')}
           </Text>
           <View style={styles.btnRow}>
-            <Pressable onPress={doBackup} style={[styles.smallBtn, { backgroundColor: C.ink, flex: 1 }]}>
+            <Pressable onPress={doBackup} style={[styles.smallBtn, { backgroundColor: C.deep, flex: 1 }]}>
               <Text style={[styles.smallBtnTxt, { color: C.sun }]}>{tx('Save backup', 'שמור גיבוי')}</Text>
             </Pressable>
             <Pressable onPress={pick} style={[styles.smallBtn, { flex: 1 }]}><Text style={styles.smallBtnTxt}>{tx('Restore', 'שחזר')}</Text></Pressable>
@@ -1270,7 +1275,7 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
               <Text style={styles.alertTxt}>{tx(`This replaces everything in the app with the backup (${restore.shifts} shifts).`, `הפעולה מחליפה את כל מה שבאפליקציה בגיבוי (${restore.shifts} משמרות).`)}</Text>
               <View style={styles.btnRow}>
                 <Pressable onPress={doRestore} style={[styles.smallBtn, { backgroundColor: C.coral }]}>
-                  <Text style={[styles.smallBtnTxt, { color: C.white }]}>{tx('Replace my data', 'החלף את הנתונים')}</Text>
+                  <Text style={[styles.smallBtnTxt, { color: C.pure }]}>{tx('Replace my data', 'החלף את הנתונים')}</Text>
                 </Pressable>
                 <Pressable onPress={() => setRestore(null)} style={styles.smallBtn}><Text style={styles.smallBtnTxt}>{tx('Cancel', 'ביטול')}</Text></Pressable>
               </View>
@@ -1346,7 +1351,7 @@ function NotifySection({ s, now }: { s: Store; now: number }) {
         </Text>
         {next && <Text style={styles.restNext}>{tx('Next: ', 'הבאה: ')}{next.id === 'goal' ? tx('your goal', 'היעד שלך') : next.id === 'forgot' ? tx('the 12-hour check', 'בדיקת 12 השעות') : s.settings.privacy ? tx('a new milestone', 'אבן דרך חדשה') : `₪${next.id.slice(1)},000`}, {dayLabel(next.at)}</Text>}
         <View style={styles.btnRow}>
-          <Pressable onPress={test} disabled={busy} style={[styles.smallBtn, { backgroundColor: C.ink, flex: 1 }]}>
+          <Pressable onPress={test} disabled={busy} style={[styles.smallBtn, { backgroundColor: C.deep, flex: 1 }]}>
             <Text style={[styles.smallBtnTxt, { color: C.sun }]}>{tx('Send a test', 'שלח בדיקה')}</Text>
           </Pressable>
           <Pressable onPress={turnOff} disabled={busy} style={[styles.smallBtn, { flex: 1 }]}><Text style={styles.smallBtnTxt}>{tx('Turn off', 'כבה')}</Text></Pressable>
@@ -1480,7 +1485,7 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
                   const on = job.shortDay === d;
                   return (
                     <Pressable key={String(d)} onPress={() => { tap(); onChange({ ...job, shortDay: d }); }}
-                      style={[styles.dayChip, on && { backgroundColor: C.ink }]} accessibilityRole="radio" accessibilityState={{ selected: on }}>
+                      style={[styles.dayChip, on && { backgroundColor: C.deep }]} accessibilityRole="radio" accessibilityState={{ selected: on }}>
                       <Text style={[styles.dayChipTxt, on && { color: C.sun }]}>{d === null ? tx('None', 'אין') : dayShort(d)}</Text>
                     </Pressable>
                   );
@@ -1501,7 +1506,7 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
               const on = job.workDays.includes(d);
               return (
                 <Pressable key={d} onPress={() => { tap(); onChange({ ...job, workDays: on ? job.workDays.filter(x => x !== d) : [...job.workDays, d].sort() }); }}
-                  style={[styles.dayChip, on && { backgroundColor: C.ink }]} accessibilityRole="checkbox" accessibilityState={{ checked: on }}>
+                  style={[styles.dayChip, on && { backgroundColor: C.deep }]} accessibilityRole="checkbox" accessibilityState={{ checked: on }}>
                   <Text style={[styles.dayChipTxt, on && { color: C.sun }]}>{dayShort(d)}</Text>
                 </Pressable>
               );
@@ -1536,37 +1541,38 @@ function JobCard({ job, canDelete, shiftCount, onChange, onDelete }: {
 
 export default function App() {
   const [loaded] = useFonts({ Rubik_400Regular, Rubik_500Medium, Rubik_700Bold, Rubik_900Black, FrankRuhlLibre_500Medium });
-  if (!loaded) return <View style={{ flex: 1, backgroundColor: C.sun }} />;
+  if (!loaded) return <View style={{ flex: 1, backgroundColor: C.clockBg }} />;
   return <SafeAreaProvider><Root /></SafeAreaProvider>;
 }
 
-const lift = {
-  borderWidth: 3, borderColor: C.ink,
-  shadowColor: C.ink, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 1, shadowRadius: 0,
-};
-
-const styles = StyleSheet.create({
+// Styles read the current colors, so they are rebuilt when the iPhone switches between light and dark.
+function makeStyles() {
+  const lift = {
+    borderWidth: 3, borderColor: C.line,
+    shadowColor: C.line, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 1, shadowRadius: 0,
+  };
+  return StyleSheet.create({
   lift,
   topBtns: { alignItems: 'flex-end', gap: 8, marginTop: 8 },
-  langBtn: { flexDirection: 'row', borderRadius: 999, borderWidth: 2.5, borderColor: C.ink, backgroundColor: C.white, padding: 2 },
+  langBtn: { flexDirection: 'row', borderRadius: 999, borderWidth: 2.5, borderColor: C.line, backgroundColor: C.white, padding: 2 },
   langOpt: { paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 },
   langTxt: { fontFamily: F.black, fontSize: 13, color: C.ink },
   sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   doneTop: { backgroundColor: C.sun, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 16, borderWidth: 2.5, shadowOffset: { width: 0, height: 3 } },
-  doneTopTxt: { fontFamily: F.black, fontSize: 16, color: C.ink },
-  confirm: { marginTop: 8, backgroundColor: '#FFF1F1', borderRadius: 14, borderWidth: 2, borderColor: C.coral, padding: 10 },
+  doneTopTxt: { fontFamily: F.black, fontSize: 16, color: C.onBright },
+  confirm: { marginTop: 8, backgroundColor: C.confirmBg, borderRadius: 14, borderWidth: 2, borderColor: C.coral, padding: 10 },
   confirmTxt: { fontFamily: F.bold, fontSize: 14, color: C.ink },
   boardHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingBottom: 2 },
   boardCount: { fontFamily: F.bold, fontSize: 13, color: C.soft },
-  boardToggle: { width: 30, height: 30, borderRadius: 15, borderWidth: 2.5, borderColor: C.ink, alignItems: 'center', justifyContent: 'center', backgroundColor: C.sun },
-  boardToggleTxt: { fontFamily: F.black, fontSize: 18, color: C.ink, marginTop: -2 },
+  boardToggle: { width: 30, height: 30, borderRadius: 15, borderWidth: 2.5, borderColor: C.line, alignItems: 'center', justifyContent: 'center', backgroundColor: C.sun },
+  boardToggleTxt: { fontFamily: F.black, fontSize: 18, color: C.onBright, marginTop: -2 },
   boardMore: { paddingTop: 6 },
   hello: { fontFamily: F.black, fontSize: 34, color: C.ink, lineHeight: 38, marginTop: 6 },
   helloRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   subBold: { fontFamily: F.black },
   hideBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 7, paddingHorizontal: 12, borderRadius: 999,
-    borderWidth: 2.5, borderColor: C.ink, backgroundColor: C.white,
+    borderWidth: 2.5, borderColor: C.line, backgroundColor: C.white,
   },
   hideTxt: { fontFamily: F.black, fontSize: 14, color: C.ink },
   hideEye: { width: 18, height: 12, borderRadius: 9, borderWidth: 2, borderColor: C.ink, alignItems: 'center', justifyContent: 'center' },
@@ -1586,7 +1592,7 @@ const styles = StyleSheet.create({
   sub2: { fontFamily: F.regular, fontSize: 15, color: C.soft, marginTop: 4, marginBottom: 8, lineHeight: 21 },
   quote: {
     marginTop: 12, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.55)', borderLeftWidth: 0, borderRightWidth: 6, borderColor: C.ink,
+    backgroundColor: C.glass, borderLeftWidth: 0, borderRightWidth: 6, borderColor: C.ink,
   },
   quoteText: { fontFamily: 'FrankRuhlLibre_500Medium', fontSize: 20, color: C.ink, textAlign: 'right', writingDirection: 'rtl', lineHeight: 30 },
   quoteSrc: { fontFamily: F.regular, fontSize: 13, color: C.soft, textAlign: 'right', writingDirection: 'rtl' },
@@ -1595,7 +1601,7 @@ const styles = StyleSheet.create({
   alertTxt: { fontFamily: F.medium, fontSize: 14, color: C.ink, marginTop: 4, lineHeight: 20 },
   btnRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
   smallBtn: {
-    paddingVertical: 10, paddingHorizontal: 14, borderRadius: 14, borderWidth: 2, borderColor: C.ink,
+    paddingVertical: 10, paddingHorizontal: 14, borderRadius: 14, borderWidth: 2, borderColor: C.line,
     backgroundColor: C.white, alignItems: 'center',
   },
   smallBtnTxt: { fontFamily: F.black, fontSize: 15, color: C.ink },
@@ -1604,35 +1610,35 @@ const styles = StyleSheet.create({
     minWidth: 0, backgroundColor: C.lilac, borderRadius: 14, paddingVertical: 9, paddingHorizontal: 12,
     fontFamily: F.black, fontSize: 20, color: C.ink,
   },
-  nudge: { marginTop: 12, backgroundColor: 'rgba(255,255,255,0.55)', borderRadius: 18, padding: 12, borderWidth: 2, borderColor: C.ink, borderStyle: 'dashed' },
+  nudge: { marginTop: 12, backgroundColor: C.glass, borderRadius: 18, padding: 12, borderWidth: 2, borderColor: C.ink, borderStyle: 'dashed' },
   nudgeTxt: { fontFamily: F.bold, fontSize: 14, color: C.ink, lineHeight: 20 },
   chip: {
     flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8, paddingHorizontal: 14,
-    borderRadius: 999, borderWidth: 3, borderColor: C.ink, backgroundColor: C.white,
+    borderRadius: 999, borderWidth: 3, borderColor: C.line, backgroundColor: C.white,
   },
-  chipDot: { width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: C.ink },
+  chipDot: { width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: C.line },
   chipText: { fontFamily: F.bold, fontSize: 15, color: C.ink },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', gap: 12, marginBottom: 14 },
   pill: { flex: 1, borderRadius: 26, paddingVertical: 14, paddingHorizontal: 16 },
   pillNum: { fontFamily: F.black, fontSize: 26, color: C.ink },
-  pillMoney: { fontFamily: F.black, fontSize: 20, color: '#0E9C77', marginTop: 1 },
+  pillMoney: { fontFamily: F.black, fontSize: 20, color: C.green, marginTop: 1 },
   pillSmall: { fontFamily: F.bold, fontSize: 15, color: C.ink, marginTop: 2 },
   pillLbl: { fontFamily: F.medium, fontSize: 13, color: C.ink, marginTop: 2 },
   bar: {
-    height: 12, borderRadius: 6, backgroundColor: 'rgba(255,255,255,0.6)', borderWidth: 2, borderColor: C.ink,
+    height: 12, borderRadius: 6, backgroundColor: 'rgba(255,255,255,0.6)', borderWidth: 2, borderColor: C.line,
     overflow: 'hidden', marginTop: 6,
   },
   barFill: { height: '100%', borderRadius: 4 },
-  tabBar: { paddingHorizontal: 14, paddingTop: 10, backgroundColor: C.ink },
+  tabBar: { paddingHorizontal: 14, paddingTop: 10, backgroundColor: C.deep },
   tabTrack: { flexDirection: 'row' },
   tabBlob: { position: 'absolute', top: 0, bottom: 0, left: 0, borderRadius: 22, backgroundColor: C.sun },
   tab: { flex: 1, paddingVertical: 12, alignItems: 'center' },
-  tabText: { fontFamily: F.bold, fontSize: 16, color: C.lilac },
+  tabText: { fontFamily: F.bold, fontSize: 16, color: C.onDeep },
   monthHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginVertical: 6 },
   monthTitle: { fontFamily: F.black, fontSize: 30, color: C.ink, marginTop: 4 },
   arrow: { fontFamily: F.black, fontSize: 40, color: C.ink, paddingHorizontal: 10 },
-  totalCard: { backgroundColor: C.ink, borderRadius: 28, padding: 20, marginTop: 8, marginBottom: 18 },
+  totalCard: { backgroundColor: C.deep, borderRadius: 28, padding: 20, marginTop: 8, marginBottom: 18 },
   totalBig: { fontFamily: F.black, fontSize: 46, color: C.sun },
   totalMasked: { fontSize: 32, marginTop: 6 },
   hideOnCard: { borderColor: C.sun, marginTop: 8 },
@@ -1640,18 +1646,18 @@ const styles = StyleSheet.create({
   boardLine: { flexDirection: 'row', gap: 8, marginTop: 4, alignItems: 'flex-start' },
   boardTick: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.ink, marginTop: 7 },
   boardFoot: { fontFamily: F.regular, fontSize: 12.5, color: C.soft, lineHeight: 17, marginTop: 6 },
-  totalSmall: { fontFamily: F.medium, fontSize: 14, color: C.lilac, marginTop: 2 },
+  totalSmall: { fontFamily: F.medium, fontSize: 14, color: C.onDeep, marginTop: 2 },
   cardRule: { height: 2, backgroundColor: 'rgba(237,231,255,0.2)', marginVertical: 14, borderRadius: 1 },
   goalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  goalTxt: { fontFamily: F.bold, fontSize: 15, color: C.white, flex: 1 },
+  goalTxt: { fontFamily: F.bold, fontSize: 15, color: C.pure, flex: 1 },
   goalEdit: { fontFamily: F.black, fontSize: 14, color: C.sun, textDecorationLine: 'underline' },
-  goalSub: { fontFamily: F.medium, fontSize: 13, color: C.lilac, marginTop: 6 },
+  goalSub: { fontFamily: F.medium, fontSize: 13, color: C.onDeep, marginTop: 6 },
   netTxt: { fontFamily: F.black, fontSize: 18, color: C.mint, flex: 1 },
   infoBtn: {
-    width: 26, height: 26, borderRadius: 13, borderWidth: 2, borderColor: C.ink, backgroundColor: C.sun,
+    width: 26, height: 26, borderRadius: 13, borderWidth: 2, borderColor: C.line, backgroundColor: C.sun,
     alignItems: 'center', justifyContent: 'center',
   },
-  infoTxt: { fontFamily: F.black, fontSize: 15, color: C.ink, marginTop: -1 },
+  infoTxt: { fontFamily: F.black, fontSize: 15, color: C.onBright, marginTop: -1 },
   breakdown: { marginTop: 10, backgroundColor: C.lilac, borderRadius: 16, padding: 12, gap: 4 },
   line: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
   lineL: { fontFamily: F.bold, fontSize: 14, color: C.ink, flexShrink: 1 },
@@ -1660,61 +1666,61 @@ const styles = StyleSheet.create({
   lineStrong: { fontSize: 16 },
   note: { fontFamily: F.regular, fontSize: 12.5, color: C.soft, lineHeight: 18, marginTop: 4 },
   jobLine: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
-  jobLineName: { flex: 1, fontFamily: F.bold, fontSize: 15, color: C.white },
-  jobLineVal: { fontFamily: F.bold, fontSize: 15, color: C.lilac },
+  jobLineName: { flex: 1, fontFamily: F.bold, fontSize: 15, color: C.pure },
+  jobLineVal: { fontFamily: F.bold, fontSize: 15, color: C.onDeep },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   wk: { width: `${100 / 7}%`, textAlign: 'center', fontFamily: F.bold, color: C.soft, marginBottom: 6 },
   cell: { width: `${100 / 7}%`, aspectRatio: 0.9, padding: 3 },
   dayBox: { flex: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
-  dayLift: { borderColor: C.ink, shadowColor: C.ink, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 1, shadowRadius: 0 },
+  dayLift: { borderColor: C.line, shadowColor: C.line, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 1, shadowRadius: 0 },
   today: { borderWidth: 3, borderColor: C.ink },
   dayNum: { fontFamily: F.bold, fontSize: 15, color: C.ink },
   dayAmt: { fontFamily: F.bold, fontSize: 10, color: C.ink, marginTop: 1 },
   dayDots: { flexDirection: 'row', gap: 2, marginTop: 2 },
-  miniDot: { width: 7, height: 7, borderRadius: 4, borderWidth: 1, borderColor: C.ink },
+  miniDot: { width: 7, height: 7, borderRadius: 4, borderWidth: 1, borderColor: C.line },
   legend: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 },
   legendWrap: { gap: 8, marginTop: 12 },
-  legendBox: { width: 14, height: 14, borderRadius: 4, borderWidth: 1.5, borderColor: C.ink },
+  legendBox: { width: 14, height: 14, borderRadius: 4, borderWidth: 1.5, borderColor: C.line },
   holidayBox: { borderWidth: 2, borderColor: C.ink, borderStyle: 'dashed' },
   board: { backgroundColor: C.white, borderRadius: 24, paddingHorizontal: 16, paddingVertical: 14, marginBottom: 18 },
   boardTitle: { fontFamily: F.black, fontSize: 18, color: C.ink, marginBottom: 4 },
   boardRow: { flexDirection: 'row', gap: 12, paddingVertical: 10, alignItems: 'flex-start' },
   boardRule: { borderTopWidth: 2, borderColor: C.lilac },
-  boardChip: { width: 76, paddingVertical: 5, borderRadius: 10, borderWidth: 2, borderColor: C.ink, alignItems: 'center' },
+  boardChip: { width: 76, paddingVertical: 5, borderRadius: 10, borderWidth: 2, borderColor: C.line, alignItems: 'center' },
   boardChipTxt: { fontFamily: F.black, fontSize: 12, color: C.ink },
   boardItemTitle: { fontFamily: F.black, fontSize: 15, color: C.ink },
   boardBody: { fontFamily: F.regular, fontSize: 13.5, color: C.ink, lineHeight: 19, marginTop: 2 },
   holRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8, marginBottom: 4 },
-  holChip: { paddingVertical: 5, paddingHorizontal: 12, borderRadius: 999, borderWidth: 2, borderColor: C.ink, backgroundColor: C.white },
+  holChip: { paddingVertical: 5, paddingHorizontal: 12, borderRadius: 999, borderWidth: 2, borderColor: C.line, backgroundColor: C.white },
   holChipTxt: { fontFamily: F.bold, fontSize: 13, color: C.ink },
   legendTxt: { fontFamily: F.medium, fontSize: 13, color: C.soft },
   scrim: { flex: 1, backgroundColor: 'rgba(43,27,110,0.5)' },
-  sheet: { backgroundColor: C.lilac, borderTopLeftRadius: 34, borderTopRightRadius: 34, maxHeight: '88%', borderTopWidth: 3, borderColor: C.ink },
+  sheet: { backgroundColor: C.lilac, borderTopLeftRadius: 34, borderTopRightRadius: 34, maxHeight: '88%', borderTopWidth: 3, borderColor: C.line },
   sheetTitle: { fontFamily: F.black, fontSize: 26, color: C.ink },
-  sheetTotal: { fontFamily: F.black, fontSize: 32, color: '#0E9C77', marginTop: 4, marginBottom: 6 },
+  sheetTotal: { fontFamily: F.black, fontSize: 32, color: C.green, marginTop: 4, marginBottom: 6 },
   sheetTotalSub: { fontFamily: F.medium, fontSize: 16, color: C.ink },
-  jobBlock: { backgroundColor: C.white, borderRadius: 22, padding: 14, marginTop: 12, borderWidth: 3, borderColor: C.ink },
+  jobBlock: { backgroundColor: C.white, borderRadius: 22, padding: 14, marginTop: 12, borderWidth: 3, borderColor: C.line },
   jobBlockHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
   jobBlockName: { flex: 1, fontFamily: F.black, fontSize: 18, color: C.ink },
-  jobBlockPay: { fontFamily: F.black, fontSize: 18, color: '#0E9C77' },
+  jobBlockPay: { fontFamily: F.black, fontSize: 18, color: C.green },
   shiftWrap: { paddingVertical: 6, borderBottomWidth: 1, borderColor: C.lilac },
   shiftRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 2 },
   noteInput: {
-    marginTop: 4, backgroundColor: '#F7F4FF', borderRadius: 10, paddingVertical: 6, paddingHorizontal: 10,
+    marginTop: 4, backgroundColor: C.field2, borderRadius: 10, paddingVertical: 6, paddingHorizontal: 10,
     fontFamily: F.regular, fontSize: 14, color: C.ink,
   },
   offLine: { fontFamily: F.bold, fontSize: 14, color: C.ink, marginTop: 4, lineHeight: 20 },
   offRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   offJob: { fontFamily: F.bold, fontSize: 15, color: C.ink, flex: 1 },
-  offChip: { paddingVertical: 9, paddingHorizontal: 14, borderRadius: 999, borderWidth: 3, borderColor: C.ink, backgroundColor: C.white },
+  offChip: { paddingVertical: 9, paddingHorizontal: 14, borderRadius: 999, borderWidth: 3, borderColor: C.line, backgroundColor: C.white },
   offChipTxt: { fontFamily: F.black, fontSize: 15, color: C.ink },
   dayEmoji: { fontSize: 15, marginTop: 1 },
   legendEmoji: { fontSize: 13 },
   boardArrow: { fontFamily: F.black, fontSize: 28, color: C.ink, alignSelf: 'center' },
   slipRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
   slipLbl: { flex: 1, fontFamily: F.bold, fontSize: 15, color: C.ink },
-  slipVerdict: { marginTop: 12, borderRadius: 14, borderWidth: 2, borderColor: C.ink, padding: 10 },
-  slipVerdictTxt: { fontFamily: F.bold, fontSize: 14, color: C.ink, lineHeight: 20 },
+  slipVerdict: { marginTop: 12, borderRadius: 14, borderWidth: 2, borderColor: C.line, padding: 10 },
+  slipVerdictTxt: { fontFamily: F.bold, fontSize: 14, color: C.onBright, lineHeight: 20 },
   shiftTxt: { flex: 1, fontFamily: F.bold, fontSize: 16, color: C.ink },
   shiftDur: { fontFamily: F.medium, color: C.soft },
   del: { fontFamily: F.bold, color: C.coral },
@@ -1730,21 +1736,21 @@ const styles = StyleSheet.create({
   addRow: { flexDirection: 'row', gap: 10 },
   spanRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 12 },
   spanTxt: { fontFamily: F.black, fontSize: 17, color: C.ink },
-  spanPay: { fontFamily: F.black, fontSize: 17, color: '#0E9C77' },
+  spanPay: { fontFamily: F.black, fontSize: 17, color: C.green },
   nextDay: {
-    fontFamily: F.bold, fontSize: 13, color: C.ink, backgroundColor: C.sun, borderRadius: 999,
+    fontFamily: F.bold, fontSize: 13, color: C.onBright, backgroundColor: C.sun, borderRadius: 999,
     paddingVertical: 3, paddingHorizontal: 10, overflow: 'hidden',
   },
   err: { fontFamily: F.bold, color: C.coral, marginTop: 8 },
-  okMsg: { fontFamily: F.bold, color: '#0E9C77', marginTop: 10, fontSize: 14 },
-  btn: { backgroundColor: C.ink, borderRadius: 22, paddingVertical: 16, alignItems: 'center', marginTop: 14 },
+  okMsg: { fontFamily: F.bold, color: C.green, marginTop: 10, fontSize: 14 },
+  btn: { backgroundColor: C.deep, borderRadius: 22, paddingVertical: 16, alignItems: 'center', marginTop: 14 },
   btnTxt: { fontFamily: F.black, fontSize: 18, color: C.sun },
   close: { fontFamily: F.bold, textAlign: 'center', color: C.ink, fontSize: 16 },
   label: { fontFamily: F.black, fontSize: 18, color: C.ink, marginTop: 22, marginBottom: 8 },
   sectionTitle: { fontFamily: F.black, fontSize: 20, color: C.ink, marginBottom: 6 },
   jobCard: { backgroundColor: C.white, borderRadius: 26, padding: 16, marginTop: 14 },
   jobCardHead: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 6 },
-  colorBtn: { width: 30, height: 30, borderRadius: 15, borderWidth: 3, borderColor: C.ink },
+  colorBtn: { width: 30, height: 30, borderRadius: 15, borderWidth: 3, borderColor: C.line },
   jobName: { flex: 1, minWidth: 0, fontFamily: F.black, fontSize: 24, color: C.ink, paddingVertical: 4 },
   toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
   toggleTxt: { fontFamily: F.bold, fontSize: 15, color: C.ink, flex: 1 },
@@ -1758,7 +1764,7 @@ const styles = StyleSheet.create({
   moreRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, marginTop: 2, borderTopWidth: 2, borderColor: C.lilac },
   moreTxt: { fontFamily: F.black, fontSize: 15, color: C.ink, textDecorationLine: 'underline' },
   moreSub: { fontFamily: F.medium, fontSize: 13, color: C.soft, flex: 1 },
-  dayChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999, borderWidth: 2, borderColor: C.ink, backgroundColor: C.white },
+  dayChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999, borderWidth: 2, borderColor: C.line, backgroundColor: C.white },
   dayChipTxt: { fontFamily: F.bold, fontSize: 13, color: C.ink },
   restNext: { fontFamily: F.black, fontSize: 15, color: C.ink, marginTop: 10 },
   addJob: {
@@ -1766,7 +1772,10 @@ const styles = StyleSheet.create({
     borderWidth: 3, borderColor: C.ink, borderStyle: 'dashed',
   },
   addJobTxt: { fontFamily: F.black, fontSize: 17, color: C.ink },
-  field: { backgroundColor: C.white, borderRadius: 18, padding: 14, fontFamily: F.black, fontSize: 22, color: C.ink, borderWidth: 3, borderColor: C.ink },
+  field: { backgroundColor: C.white, borderRadius: 18, padding: 14, fontFamily: F.black, fontSize: 22, color: C.ink, borderWidth: 3, borderColor: C.line },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 24 },
   switchTxt: { fontFamily: F.bold, fontSize: 16, color: C.ink, flex: 1 },
 });
+}
+let styles = makeStyles();
+function restyleAll() { styles = makeStyles(); restyleDial(); restyleCelebrate(); restyleWheel(); }

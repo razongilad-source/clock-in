@@ -17,7 +17,7 @@ const money = (n: number) => `₪${Math.round(n).toLocaleString('en-US')}`;
 
 function Confetti({ big }: { big: boolean }) {
   const { width, height } = useWindowDimensions();
-  const colors = [C.sun, C.coral, C.mint, '#4DA3FF', '#FF7AC6', C.white];
+  const colors = [C.sun, C.coral, C.mint, '#4DA3FF', '#FF7AC6', C.pure];
   const pieces = useMemo(() => Array.from({ length: big ? 60 : 32 }, (_, i) => ({
     x: Math.random() * width,
     w: 8 + Math.random() * 8,
@@ -45,7 +45,7 @@ function Confetti({ big }: { big: boolean }) {
       {pieces.map((p, i) => (
         <Animated.View key={i} style={{
           position: 'absolute', left: p.x, top: -30, width: p.w, height: p.round ? p.w : p.h,
-          borderRadius: p.round ? p.w : 2, backgroundColor: p.color, borderWidth: 1.5, borderColor: C.ink,
+          borderRadius: p.round ? p.w : 2, backgroundColor: p.color, borderWidth: 1.5, borderColor: C.line,
           opacity: p.v.interpolate({ inputRange: [0, 0.85, 1], outputRange: [1, 1, 0] }),
           transform: [
             { translateY: p.v.interpolate({ inputRange: [0, 1], outputRange: [0, height + 60] }) },
@@ -92,14 +92,14 @@ export function Celebrate({ c, hidden, onClose, onRaiseGoal }: { c: Celebration;
               <Text style={styles.badgeTxt}>{tx('Woohoo!', 'יש!')}</Text>
             </View>
           )}
-          <Text style={[styles.amount, { fontSize: size, lineHeight: size + 8 }, goal ? { color: C.ink } : { color: C.sun }]} numberOfLines={1}>
+          <Text style={[styles.amount, { fontSize: size, lineHeight: size + 8 }, goal ? { color: C.onBright } : { color: C.sun }]} numberOfLines={1}>
             {big}
           </Text>
-          <Text style={[styles.title, goal ? { color: C.ink } : { color: C.white }]}>{title}</Text>
-          <Text style={[styles.line, goal ? { color: C.ink } : { color: C.lilac }]}>{line}</Text>
-          <Pressable onPress={onClose} style={[styles.btn, goal ? { backgroundColor: C.ink } : { backgroundColor: C.sun }]}
+          <Text style={[styles.title, goal ? { color: C.onBright } : { color: C.pure }]}>{title}</Text>
+          <Text style={[styles.line, goal ? { color: C.onBright } : { color: C.onDeep }]}>{line}</Text>
+          <Pressable onPress={onClose} style={[styles.btn, goal ? { backgroundColor: C.deep } : { backgroundColor: C.sun }]}
             accessibilityRole="button">
-            <Text style={[styles.btnTxt, goal ? { color: C.sun } : { color: C.ink }]}>{goal ? tx('Amazing', 'מדהים') : tx('Nice', 'יופי')}</Text>
+            <Text style={[styles.btnTxt, goal ? { color: C.sun } : { color: C.onBright }]}>{goal ? tx('Amazing', 'מדהים') : tx('Nice', 'יופי')}</Text>
           </Pressable>
           {goal && (
             <Pressable onPress={onRaiseGoal} style={{ padding: 10 }} accessibilityRole="button">
@@ -112,24 +112,26 @@ export function Celebrate({ c, hidden, onClose, onRaiseGoal }: { c: Celebration;
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = () => StyleSheet.create({
   scrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(43,27,110,0.55)' },
   wrap: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', padding: 28 },
   card: {
     width: '100%', maxWidth: 340, borderRadius: 34, paddingVertical: 28, paddingHorizontal: 24, alignItems: 'center',
-    borderWidth: 4, borderColor: C.ink, shadowColor: C.ink, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 1, shadowRadius: 0,
+    borderWidth: 4, borderColor: C.line, shadowColor: C.line, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 1, shadowRadius: 0,
   },
-  cardK: { backgroundColor: C.ink, borderColor: C.sun },
+  cardK: { backgroundColor: C.deep, borderColor: C.sun },
   cardGoal: { backgroundColor: C.mint },
   badge: {
-    position: 'absolute', top: -18, backgroundColor: C.sun, borderWidth: 3, borderColor: C.ink, borderRadius: 999,
+    position: 'absolute', top: -18, backgroundColor: C.sun, borderWidth: 3, borderColor: C.line, borderRadius: 999,
     paddingVertical: 4, paddingHorizontal: 16, transform: [{ rotate: '-4deg' }],
   },
-  badgeTxt: { fontFamily: F.black, fontSize: 16, color: C.ink },
+  badgeTxt: { fontFamily: F.black, fontSize: 16, color: C.onBright },
   amount: { fontFamily: F.black, marginTop: 4 },
   title: { fontFamily: F.black, fontSize: 24, textAlign: 'center', marginTop: 2 },
   line: { fontFamily: F.medium, fontSize: 16, textAlign: 'center', marginTop: 8, lineHeight: 22 },
-  btn: { marginTop: 20, borderRadius: 20, paddingVertical: 14, paddingHorizontal: 44, borderWidth: 3, borderColor: C.ink },
+  btn: { marginTop: 20, borderRadius: 20, paddingVertical: 14, paddingHorizontal: 44, borderWidth: 3, borderColor: C.line },
   btnTxt: { fontFamily: F.black, fontSize: 18 },
-  link: { fontFamily: F.black, fontSize: 15, color: C.ink, textDecorationLine: 'underline' },
+  link: { fontFamily: F.black, fontSize: 15, color: C.onBright, textDecorationLine: 'underline' },
 });
+let styles = makeStyles();
+export const restyleCelebrate = () => { styles = makeStyles(); };
