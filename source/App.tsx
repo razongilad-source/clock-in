@@ -63,10 +63,12 @@ function Root() {
   const insets = useSafeAreaInsets();
   // Follow the iPhone's light or dark appearance. Swapping the palette rebuilds every style sheet,
   // and the key on the root view below redraws the screen with them.
-  const scheme = useColorScheme() === 'dark' ? 'dark' : 'light';
+  const system = useColorScheme() === 'dark' ? 'dark' : 'light';
+  const [data, setData] = useState<Data | null>(null);
+  const pref = data?.settings.theme ?? 'auto';
+  const scheme = pref === 'auto' ? system : pref;
   if (isDark() !== (scheme === 'dark')) { applyScheme(scheme === 'dark'); restyleAll(); }
   const [tab, setTab] = useState<Tab>('clock');
-  const [data, setData] = useState<Data | null>(null);
   const [now, setNow] = useState(Date.now());
   const [tabW, setTabW] = useState(0);
   const [party, setParty] = useState<Celebration | null>(null);
@@ -348,16 +350,18 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
   const breakToday = day.rows.reduce((a, r) => a + (r.shifts.length ? r.breakMin : 0), 0);
   const quote = quoteOfDay(d);
   const [areaH, setAreaH] = useState(0);
-  const dial = Math.max(170, Math.min(340, width - 40, areaH - 6 - (open ? 54 : 0)));
+  // Room under the button is kept for the cancel button, so the button never jumps in size.
+  const dial = Math.max(170, Math.min(340, width - 40, areaH - 60));
   const [toast, setToast] = useState<string | null>(null);
   const [tipsAsk, setTipsAsk] = useState<{ day: string; job: Job } | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [fixing, setFixing] = useState<{ h: number; m: number } | null>(null);
   const [armed, setArmed] = useState(false);
   const mk = maskFor(s);
-  // A first tap on Clock out asks to confirm; it stands down after 10 seconds or when the shift ends.
+  // A first tap on Clock in or Clock out asks to confirm; it stands down after 10 seconds,
+  // and whenever a shift starts or ends.
   React.useEffect(() => { if (!armed) return; const t = setTimeout(() => setArmed(false), 10000); return () => clearTimeout(t); }, [armed]);
-  React.useEffect(() => { if (!open) setArmed(false); }, [open]);
+  React.useEffect(() => { setArmed(false); }, [open?.id]);
   const forgot = open && now - new Date(open.start).getTime() > FORGOT_AFTER && dismissed !== open.id ? open : null;
   const lastBackup = s.settings.lastBackup ? new Date(s.settings.lastBackup).getTime() : 0;
   const needBackup = canBackup && (lastBackup ? now - lastBackup > 14 * 86400000 : s.shifts.length >= 10);
@@ -376,7 +380,7 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
   };
 
   const press = () => {
-    if (open && !armed) { tap(); setArmed(true); return; }
+    if (!armed) { tap(); setArmed(true); return; }
     thump();
     if (open) { setArmed(false); closeShift(open, new Date()); }
     else {
@@ -482,14 +486,14 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
           </View>
         ) : areaH > 0 && (
           <>
-            <Dial size={dial} active={!!open} armed={armed} hours={open ? shiftMs(open, now) / 3600000 : 0} onPress={press}
-              label={armed ? tx('Clock out?', 'לצאת?') : open ? tx('Clock out', 'יציאה') : tx('Clock in', 'כניסה')}
+            <Dial size={dial} active={!!open} armed={armed ? (open ? 'out' : 'in') : false} hours={open ? shiftMs(open, now) / 3600000 : 0} onPress={press}
+              label={armed ? (open ? tx('Clock out?', 'לצאת?') : tx('Clock in?', 'להיכנס?')) : open ? tx('Clock out', 'יציאה') : tx('Clock in', 'כניסה')}
               time={armed ? tx('Tap again to confirm', 'לחץ שוב לאישור') : open ? (mk.on ? tx('Shift running', 'משמרת פעילה') : fmtClock(shiftMs(open, now))) : hhmm(now)} />
-            {open && (armed ? (
+            {armed ? (
               <Pressable onPress={() => { tap(); setArmed(false); }} style={[styles.cancelBtn, styles.lift]} accessibilityRole="button">
-                <Text style={styles.cancelTxt}>{tx('Cancel, stay clocked in', 'ביטול, להישאר במשמרת')}</Text>
+                <Text style={styles.cancelTxt}>{open ? tx('Cancel, stay clocked in', 'ביטול, להישאר במשמרת') : tx('Cancel, don\'t clock in', 'ביטול, לא להיכנס')}</Text>
               </Pressable>
-            ) : <View style={{ height: 48 }} />)}
+            ) : <View style={{ height: 48 }} />}
           </>
         )}
       </View>
@@ -1287,6 +1291,23 @@ function SettingsScreen({ s, now }: { s: Store; now: number }) {
 
       {!NATIVE && <NotifySection s={s} now={now} />}
 
+      <Section title={tx('Appearance', 'מראה')}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {(['auto', 'light', 'dark'] as const).map(t => {
+            const on = s.settings.theme === t;
+            return (
+              <Pressable key={t} onPress={() => { tap(); set({ theme: t }); }} accessibilityRole="radio" accessibilityState={{ selected: on }}
+                style={[styles.dayChip, styles.themeChip, on && { backgroundColor: C.deep }]}>
+                <Text style={[styles.dayChipTxt, styles.themeChipTxt, on && { color: C.sun }]}>
+                  {t === 'auto' ? tx('Auto', 'אוטומטי') : t === 'light' ? tx('Light', 'בהיר') : tx('Dark', 'כהה')}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Text style={[styles.toggleHint, { marginTop: 8 }]}>{tx('Auto follows your iPhone: light by day, dark when the iPhone switches to dark.', 'אוטומטי עובד לפי האייפון: בהיר כשהאייפון בהיר, וכהה כשהוא עובר לכהה.')}</Text>
+      </Section>
+
       <Text style={styles.label}>{tx('Your name', 'השם שלך')}</Text>
       <TextInput value={s.settings.name} onChangeText={v => set({ name: v })} style={styles.field} accessibilityLabel={tx('Your name', 'השם שלך')} />
 
@@ -1766,6 +1787,8 @@ function makeStyles() {
   moreSub: { fontFamily: F.medium, fontSize: 13, color: C.soft, flex: 1 },
   dayChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999, borderWidth: 2, borderColor: C.line, backgroundColor: C.white },
   dayChipTxt: { fontFamily: F.bold, fontSize: 13, color: C.ink },
+  themeChip: { paddingVertical: 9, paddingHorizontal: 16 },
+  themeChipTxt: { fontSize: 15 },
   restNext: { fontFamily: F.black, fontSize: 15, color: C.ink, marginTop: 10 },
   addJob: {
     marginTop: 16, borderRadius: 22, paddingVertical: 16, alignItems: 'center',

@@ -16,7 +16,8 @@ export function useReducedMotion() {
 
 // The 3D button sits in a clock dial. Each tick is 15 minutes; lit ticks show the running shift (up to 12h).
 export function Dial({ size, active, armed, hours, onPress, label, time }: {
-  size: number; active: boolean; armed?: boolean; hours: number; onPress: () => void; label: string; time: string;
+  // armed: waiting for a second tap, 'in' to clock in (mint) or 'out' to clock out (orange)
+  size: number; active: boolean; armed?: 'in' | 'out' | false; hours: number; onPress: () => void; label: string; time: string;
 }) {
   const reduced = useReducedMotion();
   const press = useRef(new Animated.Value(0)).current;
@@ -25,18 +26,19 @@ export function Dial({ size, active, armed, hours, onPress, label, time }: {
   const depth = Math.round(B * 0.06);
   const R = size / 2 - 8;
   const lit = active ? Math.min(48, Math.floor(hours * 4) + 1) : 0;
-  // Orange while asking to confirm a clock out.
-  const face = armed ? C.orange : active ? C.coral : C.dialFace;
-  const side = armed ? '#B8640A' : active ? '#B93434' : C.dialSide;
+  // Mint while asking to confirm a clock in, orange for a clock out.
+  const face = armed === 'in' ? C.mint : armed === 'out' ? C.orange : active ? C.coral : C.dialFace;
+  const side = armed === 'in' ? '#0B8463' : armed === 'out' ? '#B8640A' : active ? '#B93434' : C.dialSide;
+  const ring = armed === 'in' ? C.mint : armed === 'out' ? C.orange : C.coral;
 
   useEffect(() => {
-    if (!active || reduced) { pulse.setValue(0); return; }
+    if (!(active || armed) || reduced) { pulse.setValue(0); return; }
     const loop = Animated.loop(Animated.timing(pulse, {
       toValue: 1, duration: 2000, easing: Easing.out(Easing.quad), useNativeDriver: NATIVE,
     }));
     loop.start();
     return () => loop.stop();
-  }, [active, reduced, pulse]);
+  }, [active, armed, reduced, pulse]);
 
   const to = (v: number) => Animated.spring(press, {
     toValue: v, useNativeDriver: NATIVE, speed: 40, bounciness: v ? 0 : 12,
@@ -64,10 +66,10 @@ export function Dial({ size, active, armed, hours, onPress, label, time }: {
           backgroundColor: t.i < lit ? C.tick : C.tickOff, transform: [{ rotate: t.rot }],
         }} />
       ))}
-      {active && !reduced && (
+      {(active || !!armed) && !reduced && (
         <Animated.View pointerEvents="none" style={{
           position: 'absolute', left: (size - B) / 2, top, width: B, height: B, borderRadius: B / 2,
-          borderWidth: 6, borderColor: armed ? C.orange : C.coral,
+          borderWidth: 6, borderColor: ring,
           opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0] }),
           transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.22] }) }],
         }} />
