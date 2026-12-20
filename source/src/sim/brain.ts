@@ -1,6 +1,6 @@
-// The character's brain lives on a Claude page. This builds the snapshot the brain reads: everything the app
-// knows that helps it think with you (work, pay, budget, savings, investments, goal), as compact JSON.
-// It travels by the clipboard and is pasted into the brain page; nothing is sent anywhere by this app.
+// The character's brain is Claude. This builds the snapshot it reads: everything the app knows that helps it
+// think with you (work, pay, budget, savings, investments, goal), as compact JSON. It travels by the clipboard
+// and is pasted into a Claude chat (or the brain page on a computer); nothing is sent anywhere by this app.
 import type { Data } from '../store';
 import { monthSummary } from '../pay';
 import { overview, monthNet, ageOf, catOf, acctOf, kindOf, perMonth } from '../profile';
@@ -44,6 +44,28 @@ export function brainSnapshot(d: Data, now: number) {
 
 export const brainText = (d: Data, now: number) => BRAIN_PREFIX + JSON.stringify(brainSnapshot(d, now));
 
+// What gets pasted into a Claude chat on the phone: who the brain is, how it works, and the data.
+// (Claude's own pages need iOS 26.2, so on this iPhone the brain lives in the Claude app.)
+export const BRAIN_SLUG = 'b09ca90b-b4f5-4009-af5d-2ec918add731';
+export function brainPrompt(d: Data, now: number) {
+  const snap = brainSnapshot(d, now);
+  return `[המוח · Clock In]
+אתה "המוח": המוח של הדמות שלי בעולם של אפליקציית Clock In. אתה שותף חשיבה ייעודי וכן שלי, שמכיר את הנתונים האמיתיים שלי (למטה).
+איך לעבוד איתי:
+- עברית, חם, רגוע ותכליתי. פסקאות קצרות או רשימות קצרות. השתמש במספרים שלי כשזה עוזר.
+- על כל רעיון או שינוי שאני מביא: לפחות יתרון אמיתי אחד, חיסרון אמיתי אחד, והצעה לשיפור אם יש. בלי חנופה.
+- תהיה יוזם: סיים בצעד הבא אחד, בשאלה חדה, או בהצעה למשהו שנעבוד עליו יחד.
+- כסף: אתה לא יועץ השקעות מורשה. מידע, אפשרויות, יתרונות וחסרונות ומספרים, לא הוראות קנייה או מכירה.
+- מחקר: כשצריך מידע עדכני, חפש ברשת והבא מקורות. אל תכניס פרטים אישיים שלי לשאילתות החיפוש.
+אם יש לך כלי Artifact עם מסד נתונים (db_get, db_list, db_write):
+1. שמור את הנתונים שלמטה במסמך brain/state של הארטיפקט ${BRAIN_SLUG} בשדות snap (הנתונים) ו-syncedAt (זמן עכשיו במילישניות). קרא קודם את המסמך כדי לקבל את הגרסה שלו. כך המשימה השבועית תכיר את המצב שלי.
+2. קרא שם את האוסף ideas, והצג רעיונות עם status "new" כרעיונות שמחכים לנו. כשאני מחליט על רעיון, עדכן את ה-status שלו ל-"doing", ל-"done" או ל-"skip".
+פתח בסיכום קצר: איך אני עומד (3–4 שורות), אילו רעיונות מחכים, והצעה אחת לעבוד עליה יחד היום.
+
+הנתונים שלי מ-Clock In (JSON, ₪, נכון ל-${new Date(now).toLocaleString('he-IL')}):
+${JSON.stringify(snap)}`;
+}
+
 // The weekly check-in writes new ideas on Saturday evening (Israel time). The world shows a thought bubble
 // when that has happened since the brain was last opened from here.
 const LAST = 'brain.lastOpen';
@@ -59,10 +81,10 @@ export function ideaWaiting(now: number) {
   return last === 0 || lastCheckIn(now) > last;
 }
 
-/** Copy the snapshot and open the brain. Call straight from a tap so the phone allows both. */
+/** Copy the brain's prompt and data, then open the Claude app. Call straight from a tap so the phone allows both. */
 export function openBrain(d: Data) {
   const now = Date.now();
-  const text = brainText(d, now);
+  const text = brainPrompt(d, now);
   let copied = false;
   try { if (navigator.clipboard?.writeText) { navigator.clipboard.writeText(text).catch(() => {}); copied = true; } } catch { /* ignore */ }
   if (!copied) {
@@ -70,7 +92,9 @@ export function openBrain(d: Data) {
     try { const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); copied = document.execCommand('copy'); ta.remove(); } catch { /* ignore */ }
   }
   try { localStorage.setItem(LAST, String(now)); } catch { /* ignore */ }
-  const win = window.open(BRAIN_URL, '_blank');
-  if (!win) location.href = BRAIN_URL;
+  // the Claude app answers claude:// links; if it doesn't open, fall back to Claude on the web
+  const t0 = Date.now();
+  setTimeout(() => { if (!document.hidden && Date.now() - t0 < 4000) window.open('https://claude.ai/new', '_blank'); }, 1600);
+  location.href = 'claude://claude.ai/new';
   return copied;
 }
