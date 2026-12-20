@@ -18,6 +18,13 @@ export const rateInfo = () => saved;
 export const inDollars = () => cur === 'USD' && !!saved?.rate;
 export const sym = () => (inDollars() ? '$' : '₪');
 export const convert = (shekels: number) => (inDollars() ? shekels / saved!.rate : shekels);
+// Before the first rate ever arrives, dollars count at a rough rate so totals still add up.
+const ROUGH = 3.3;
+export const usdRate = () => saved?.rate ?? ROUGH;
+// An amount typed in its own currency, in shekels.
+export const toILS = (amount: number, c?: Cur) => (c === 'USD' ? amount * usdRate() : amount);
+// An amount shown exactly as typed, in its own currency.
+export const asTyped = (amount: number, c?: Cur) => `${c === 'USD' ? '$' : '₪'}${(Math.round(amount * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 
 type Source = { name: string; url: string; read: (j: any) => { rate: number; date: string } | null };
 const SOURCES: Source[] = [

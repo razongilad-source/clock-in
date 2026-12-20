@@ -48,12 +48,14 @@ export type Settings = {
 // The Me page (see profile.ts): typed in by hand, kept on this phone.
 export type Freq = 'month' | 'year';
 export type Cat = 'home' | 'food' | 'transport' | 'phone' | 'subs' | 'fun' | 'health' | 'study' | 'insurance' | 'other';
-export type Expense = { id: string; name: string; amount: number; freq: Freq; cat: Cat };
+export type Money = 'ILS' | 'USD';
+// cur: the currency the amount was typed in; missing means shekels.
+export type Expense = { id: string; name: string; amount: number; freq: Freq; cat: Cat; cur?: Money };
 export type HoldKind = 'stock' | 'etf' | 'crypto' | 'bond' | 'other';
-export type Holding = { id: string; name: string; kind: HoldKind; value: number; cost: number; updated: string };
+export type Holding = { id: string; name: string; kind: HoldKind; value: number; cost: number; updated: string; cur?: Money };
 export type AcctKind = 'cash' | 'savings' | 'pension' | 'study' | 'debt';
 // For a debt, amount is what is left to pay and monthly is the repayment.
-export type Account = { id: string; name: string; kind: AcctKind; amount: number; monthly: number; updated: string };
+export type Account = { id: string; name: string; kind: AcctKind; amount: number; monthly: number; updated: string; cur?: Money };
 export type Profile = {
   expenses: Expense[]; holdings: Holding[]; accounts: Account[];
   goal: number; goalBy: string; goalName: string; // goalBy is YYYY-MM

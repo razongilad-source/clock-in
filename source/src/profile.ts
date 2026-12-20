@@ -2,6 +2,7 @@ import type { AcctKind, Cat, Data, Expense, HoldKind, Profile } from './store';
 export type { Account, AcctKind, Cat, Expense, Freq, HoldKind, Holding, Profile } from './store';
 import { monthSummary } from './pay';
 import { netEstimate } from './tax';
+import { toILS } from './fx';
 
 // The Me page: fixed expenses, money held, investments and a savings goal.
 // Everything is typed in by hand and stays on this phone; income comes from the logged shifts.
@@ -38,7 +39,7 @@ export const ACCTS: { key: AcctKind; icon: string; en: string; he: string }[] = 
 export const acctOf = (k: AcctKind) => ACCTS.find(c => c.key === k) ?? ACCTS[0];
 
 const ym = (y: number, m: number) => `${y}-${String(m + 1).padStart(2, '0')}`;
-export const perMonth = (e: Expense) => (e.freq === 'year' ? e.amount / 12 : e.amount);
+export const perMonth = (e: Expense) => { const v = toILS(e.amount, e.cur); return e.freq === 'year' ? v / 12 : v; };
 
 // After-tax pay for one month, the same way the Month tab counts it.
 export function monthNet(d: Data, y: number, m: number, now: number) {
@@ -67,12 +68,12 @@ export function overview(d: Data, p: Profile, now: number) {
   const byCat = CATS.map(c => ({ ...c, total: p.expenses.filter(e => e.cat === c.key).reduce((a, e) => a + perMonth(e), 0) }))
     .filter(c => c.total > 0).sort((a, b) => b.total - a.total);
   const spend = byCat.reduce((a, c) => a + c.total, 0);
-  const sum = (k: AcctKind) => p.accounts.filter(a => a.kind === k).reduce((s, a) => s + a.amount, 0);
+  const sum = (k: AcctKind) => p.accounts.filter(a => a.kind === k).reduce((s, a) => s + toILS(a.amount, a.cur), 0);
   const debts = p.accounts.filter(a => a.kind === 'debt');
-  const repay = debts.reduce((s, a) => s + a.monthly, 0);
+  const repay = debts.reduce((s, a) => s + toILS(a.monthly, a.cur), 0);
   const cash = sum('cash') + sum('savings');
-  const invested = p.holdings.reduce((s, h) => s + h.value, 0);
-  const cost = p.holdings.reduce((s, h) => s + h.cost, 0);
+  const invested = p.holdings.reduce((s, h) => s + toILS(h.value, h.cur), 0);
+  const cost = p.holdings.reduce((s, h) => s + toILS(h.cost, h.cur), 0);
   const longTerm = sum('pension') + sum('study');
   const owed = sum('debt');
   const income = incomeBase(d, now);

@@ -38,7 +38,7 @@ import { quoteOfDay } from './src/quotes';
 import { TimeWheel, restyleWheel } from './src/Wheel';
 import { Dial, Toast, restyleDial } from './src/Dial';
 import { setMusic } from './src/music';
-import { Cur, currency, rateInfo, refreshRate, setCurrency } from './src/fx';
+import { Cur, asTyped, currency, inDollars, rateInfo, refreshRate, setCurrency, toILS } from './src/fx';
 
 type Tab = 'clock' | 'month' | 'me' | 'settings';
 const TABS: Tab[] = ['clock', 'month', 'me', 'settings'];
@@ -299,7 +299,7 @@ function CurrencyBtn({ s }: { s: Store }) {
                 <Text style={styles.smallBtnTxt}>{busy ? tx('Updating…', 'מעדכן…') : tx('Update the rate', 'עדכן את השער')}</Text>
               </Pressable>
             </View>
-            <Text style={[styles.toggleHint, { marginTop: 12 }]}>{tx('Only the display changes. You still type amounts in shekels, and the PDF report stays in shekels like your payslip.', 'רק התצוגה משתנה. את הסכומים ממשיכים להקליד בשקלים, ודוח ה-PDF נשאר בשקלים כמו התלוש.')}</Text>
+            <Text style={[styles.toggleHint, { marginTop: 12 }]}>{tx('In the Me tab, every amount can be typed in ₪ or $: tap the sign next to the field. Dollar amounts convert at the rate above. Pay is in shekels, and the PDF report stays in shekels like your payslip.', 'בלשונית אני אפשר להקליד כל סכום ב-₪ או ב-$: הקש על הסימן ליד השדה. סכומים בדולר מומרים לפי השער שלמעלה. השכר בשקלים, ודוח ה-PDF נשאר בשקלים כמו התלוש.')}</Text>
           </View>
         </Modal>
       )}
@@ -1532,13 +1532,20 @@ function DateField({ value, today, onChange }: { value: string; today: string; o
 /* ---------------- Me ---------------- */
 
 // Typed money: keeps the text while typing, reports a number.
-function AmountInput({ value, onValue, label, width = 110, placeholder = '0' }: {
-  value: number; onValue: (n: number) => void; label: string; width?: number; placeholder?: string;
+function AmountInput({ value, onValue, label, width = 110, placeholder = '0', cur, onCur }: {
+  value: number; onValue: (n: number) => void; label: string; width?: number; placeholder?: string; cur?: Cur; onCur?: (c: Cur) => void;
 }) {
   const [v, setV] = useState(value ? String(value) : '');
+  const usd = cur === 'USD';
   return (
     <View style={styles.amountWrap}>
-      <Text style={styles.amountCur}>₪</Text>
+      {onCur ? (
+        <Pressable onPress={() => { tap(); onCur(usd ? 'ILS' : 'USD'); }} hitSlop={6} accessibilityRole="button"
+          accessibilityLabel={tx(`In ${usd ? 'dollars' : 'shekels'}. Tap to switch to ${usd ? 'shekels' : 'dollars'}`, `ב${usd ? 'דולרים' : 'שקלים'}. הקש כדי לעבור ל${usd ? 'שקלים' : 'דולרים'}`)}
+          style={[styles.curChip, usd && { backgroundColor: C.sun }]}>
+          <Text style={[styles.amountCur, usd && { color: C.onBright }]}>{usd ? '$' : '₪'}</Text>
+        </Pressable>
+      ) : <Text style={styles.amountCur}>₪</Text>}
       <TextInput value={v} keyboardType="decimal-pad" placeholder={placeholder} placeholderTextColor={C.soft} accessibilityLabel={label}
         onChangeText={t => { setV(t); const n = num(t.replace(/,/g, '')); onValue(Number.isFinite(n) ? Math.max(0, n) : 0); }}
         style={[styles.fieldSm, { width, textAlign: 'center' }]} />
@@ -1599,7 +1606,7 @@ function ExpenseForm({ e, onSave, onCancel, onDelete }: { e: Expense; onSave: (e
       <TextInput value={x.name} onChangeText={t => setX({ ...x, name: t })} placeholder={tx('What is it? Rent, gym, Spotify', 'מה זה? שכירות, חדר כושר, ספוטיפיי')}
         placeholderTextColor={C.soft} style={[styles.fieldSm, styles.nameField]} maxLength={40} accessibilityLabel={tx('Expense name', 'שם ההוצאה')} />
       <View style={styles.toggleRow}>
-        <AmountInput value={x.amount} onValue={n => setX(v => ({ ...v, amount: n }))} label={tx('Amount', 'סכום')} />
+        <AmountInput value={x.amount} onValue={n => setX(v => ({ ...v, amount: n }))} label={tx('Amount', 'סכום')} cur={x.cur} onCur={c => setX(v => ({ ...v, cur: c }))} />
         <Pick items={[{ key: 'month', label: tx('a month', 'בחודש') }, { key: 'year', label: tx('a year', 'בשנה') }]} value={x.freq} onPick={f => setX({ ...x, freq: f })} />
       </View>
       <Pick items={CATS.map(c => ({ key: c.key, label: `${c.icon} ${tx(c.en, c.he)}`, color: c.color }))} value={x.cat} onPick={c => setX({ ...x, cat: c })} />
@@ -1618,13 +1625,13 @@ function HoldingForm({ h, onSave, onCancel, onDelete }: { h: Holding; onSave: (h
       <Pick items={KINDS.map(k => ({ key: k.key, label: tx(k.en, k.he), color: k.color }))} value={x.kind} onPick={k => setX({ ...x, kind: k })} />
       <View style={styles.toggleRow}>
         <Text style={styles.toggleTxt}>{tx('Worth now', 'שווה עכשיו')}</Text>
-        <AmountInput value={x.value} onValue={n => setX(v => ({ ...v, value: n }))} label={tx('Worth now', 'שווה עכשיו')} width={120} />
+        <AmountInput value={x.value} onValue={n => setX(v => ({ ...v, value: n }))} label={tx('Worth now', 'שווה עכשיו')} width={120} cur={x.cur} onCur={c => setX(v => ({ ...v, cur: c }))} />
       </View>
       <View style={styles.toggleRow}>
         <Text style={styles.toggleTxt}>{tx('You put in', 'השקעת')}</Text>
-        <AmountInput value={x.cost} onValue={n => setX(v => ({ ...v, cost: n }))} label={tx('Amount put in', 'הסכום שהשקעת')} width={120} />
+        <AmountInput value={x.cost} onValue={n => setX(v => ({ ...v, cost: n }))} label={tx('Amount put in', 'הסכום שהשקעת')} width={120} cur={x.cur} onCur={c => setX(v => ({ ...v, cur: c }))} />
       </View>
-      <Text style={styles.toggleHint}>{tx('In shekels, from your broker app. What you put in shows your gain or loss.', 'בשקלים, מאפליקציית הברוקר. הסכום שהשקעת מראה כמה הרווחת או הפסדת.')}</Text>
+      <Text style={styles.toggleHint}>{tx("From your broker app, in ₪ or $: tap the sign to switch. What you put in shows your gain or loss. Dollar amounts convert at today's rate.", 'מאפליקציית הברוקר, ב-₪ או ב-$: הקש על הסימן כדי להחליף. הסכום שהשקעת מראה כמה הרווחת או הפסדת. סכומים בדולר מומרים לפי השער של היום.')}</Text>
     </EditCard>
   );
 }
@@ -1641,12 +1648,12 @@ function AccountForm({ a, onSave, onCancel, onDelete }: { a: Account; onSave: (a
         placeholderTextColor={C.soft} style={[styles.fieldSm, styles.nameField]} maxLength={40} accessibilityLabel={tx('Name', 'שם')} />
       <View style={styles.toggleRow}>
         <Text style={styles.toggleTxt}>{debt ? tx('Left to pay', 'נשאר לשלם') : tx('Balance', 'יתרה')}</Text>
-        <AmountInput value={x.amount} onValue={n => setX(v => ({ ...v, amount: n }))} label={debt ? tx('Left to pay', 'נשאר לשלם') : tx('Balance', 'יתרה')} width={120} />
+        <AmountInput value={x.amount} onValue={n => setX(v => ({ ...v, amount: n }))} label={debt ? tx('Left to pay', 'נשאר לשלם') : tx('Balance', 'יתרה')} width={120} cur={x.cur} onCur={c => setX(v => ({ ...v, cur: c }))} />
       </View>
       {debt && (
         <View style={styles.toggleRow}>
           <Text style={styles.toggleTxt}>{tx('Monthly payment', 'תשלום חודשי')}</Text>
-          <AmountInput value={x.monthly} onValue={n => setX(v => ({ ...v, monthly: n }))} label={tx('Monthly payment', 'תשלום חודשי')} width={120} />
+          <AmountInput value={x.monthly} onValue={n => setX(v => ({ ...v, monthly: n }))} label={tx('Monthly payment', 'תשלום חודשי')} width={120} cur={x.cur} onCur={c => setX(v => ({ ...v, cur: c }))} />
         </View>
       )}
       {(x.kind === 'pension' || x.kind === 'study') && (
@@ -1714,6 +1721,8 @@ function MeScreen({ s, now }: { s: Store; now: number }) {
   const p = s.profile;
   const mk = maskFor(s);
   const M = (n: number, label = '•••') => mk.money(n, label);
+  // Show what was typed too when it is in the other currency from the one on screen.
+  const typedOther = (c?: Cur) => (c ?? 'ILS') !== (inDollars() ? 'USD' : 'ILS');
   const o = overview(s, p, now);
   const [edit, setEdit] = useState<{ kind: 'exp' | 'hold' | 'acct'; id: string } | null>(null);
   const [aboutOpen, setAboutOpen] = useState(!s.settings.birth);
@@ -1919,14 +1928,14 @@ function MeScreen({ s, now }: { s: Store; now: number }) {
                 <Text style={styles.itemSub}>{tx(c.en, c.he)}</Text>
               </View>
               <View style={{ alignItems: 'flex-end' }}>
-                <Text style={styles.itemVal}>{M(e.amount)}</Text>
-                <Text style={styles.itemSub}>{e.freq === 'year' ? tx('a year', 'בשנה') : tx('a month', 'בחודש')}</Text>
+                <Text style={styles.itemVal}>{M(toILS(e.amount, e.cur))}</Text>
+                <Text style={styles.itemSub}>{!mk.on && typedOther(e.cur) ? `${asTyped(e.amount, e.cur)} ` : ''}{e.freq === 'year' ? tx('a year', 'בשנה') : tx('a month', 'בחודש')}</Text>
               </View>
             </Pressable>
           )
         )))}
         {isOpen('exp', 'new') ? (
-          <ExpenseForm e={{ id: uid(), name: '', amount: 0, freq: 'month', cat: 'home' }} onCancel={close} onSave={x => { commit({ expenses: [...p.expenses, x] }); close(); }} />
+          <ExpenseForm e={{ id: uid(), name: '', amount: 0, freq: 'month', cat: 'home', cur: s.settings.currency }} onCancel={close} onSave={x => { commit({ expenses: [...p.expenses, x] }); close(); }} />
         ) : (
           <Pressable onPress={() => open('exp', 'new')} style={styles.meAdd} accessibilityRole="button"><Text style={styles.addJobTxt}>{tx('+ Add an expense', '+ הוסף הוצאה')}</Text></Pressable>
         )}
@@ -1948,16 +1957,16 @@ function MeScreen({ s, now }: { s: Store; now: number }) {
         {o.invested > 0 && (
           <>
             <View style={[styles.flowBar, { marginTop: 4, borderColor: C.line }]}>
-              {KINDS.map(k => { const v = p.holdings.filter(h => h.kind === k.key).reduce((a, h) => a + h.value, 0); return v > 0 ? <View key={k.key} style={{ flex: v / o.invested, backgroundColor: k.color }} /> : null; })}
+              {KINDS.map(k => { const v = p.holdings.filter(h => h.kind === k.key).reduce((a, h) => a + toILS(h.value, h.cur), 0); return v > 0 ? <View key={k.key} style={{ flex: v / o.invested, backgroundColor: k.color }} /> : null; })}
             </View>
             <View style={[styles.pickRow, { marginBottom: 6 }]}>
-              {KINDS.map(k => { const v = p.holdings.filter(h => h.kind === k.key).reduce((a, h) => a + h.value, 0); return v > 0 ? (
+              {KINDS.map(k => { const v = p.holdings.filter(h => h.kind === k.key).reduce((a, h) => a + toILS(h.value, h.cur), 0); return v > 0 ? (
                 <View key={k.key} style={styles.legendItem}><View style={[styles.chipDot, { backgroundColor: k.color }]} /><Text style={styles.itemSub}>{tx(k.en, k.he)} {Math.round((v / o.invested) * 100)}%</Text></View>
               ) : null; })}
             </View>
           </>
         )}
-        {[...p.holdings].sort((a, b) => b.value - a.value).map(h => {
+        {[...p.holdings].sort((a, b) => toILS(b.value, b.cur) - toILS(a.value, a.cur)).map(h => {
           const g = h.cost > 0 ? ((h.value - h.cost) / h.cost) * 100 : null;
           const old = daysSince(h.updated, now) > 35;
           return isOpen('hold', h.id) ? (
@@ -1971,14 +1980,15 @@ function MeScreen({ s, now }: { s: Store; now: number }) {
                 <Text style={[styles.itemSub, old && { color: C.coral }]}>{old ? tx('Update the value', 'עדכן את הערך') : tx(`Updated ${daysSince(h.updated, now) === 0 ? 'today' : `${nDays(daysSince(h.updated, now))} ago`}`, `עודכן ${daysSince(h.updated, now) === 0 ? 'היום' : `לפני ${nDays(daysSince(h.updated, now))}`}`)}</Text>
               </View>
               <View style={{ alignItems: 'flex-end' }}>
-                <Text style={styles.itemVal}>{M(h.value)}</Text>
+                <Text style={styles.itemVal}>{M(toILS(h.value, h.cur))}</Text>
+                {!mk.on && typedOther(h.cur) && <Text style={styles.itemSub}>{asTyped(h.value, h.cur)}</Text>}
                 {g !== null && !mk.on && <Text style={[styles.itemSub, { color: g >= 0 ? C.green : C.coral, fontFamily: F.black }]}>{pct(g)}</Text>}
               </View>
             </Pressable>
           );
         })}
         {isOpen('hold', 'new') ? (
-          <HoldingForm h={{ id: uid(), name: '', kind: 'stock', value: 0, cost: 0, updated: '' }} onCancel={close} onSave={x => { commit({ holdings: [...p.holdings, x] }); close(); }} />
+          <HoldingForm h={{ id: uid(), name: '', kind: 'stock', value: 0, cost: 0, updated: '', cur: s.settings.currency }} onCancel={close} onSave={x => { commit({ holdings: [...p.holdings, x] }); close(); }} />
         ) : (
           <Pressable onPress={() => open('hold', 'new')} style={styles.meAdd} accessibilityRole="button"><Text style={styles.addJobTxt}>{tx('+ Add an investment', '+ הוסף השקעה')}</Text></Pressable>
         )}
@@ -1997,14 +2007,14 @@ function MeScreen({ s, now }: { s: Store; now: number }) {
               <View style={[styles.itemIcon, { backgroundColor: a.kind === 'debt' ? C.coral : C.lilac }]}><Text style={{ fontSize: 18 }}>{acctOf(a.kind).icon}</Text></View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.itemName} numberOfLines={1}>{a.name}</Text>
-                <Text style={styles.itemSub}>{a.kind === 'debt' && a.monthly > 0 ? tx(`${M(a.monthly)} a month`, `${M(a.monthly)} בחודש`) : tx(acctOf(a.kind).en, acctOf(a.kind).he)}</Text>
+                <Text style={styles.itemSub}>{a.kind === 'debt' && a.monthly > 0 ? tx(`${M(toILS(a.monthly, a.cur))} a month`, `${M(toILS(a.monthly, a.cur))} בחודש`) : tx(acctOf(a.kind).en, acctOf(a.kind).he)}{!mk.on && typedOther(a.cur) ? ` · ${asTyped(a.amount, a.cur)}` : ''}</Text>
               </View>
-              <Text style={[styles.itemVal, a.kind === 'debt' && { color: C.coral }]}>{a.kind === 'debt' && !mk.on ? `−${money(a.amount)}` : M(a.amount)}</Text>
+              <Text style={[styles.itemVal, a.kind === 'debt' && { color: C.coral }]}>{a.kind === 'debt' && !mk.on ? `−${money(toILS(a.amount, a.cur))}` : M(toILS(a.amount, a.cur))}</Text>
             </Pressable>
           )
         ))}
         {isOpen('acct', 'new') ? (
-          <AccountForm a={{ id: uid(), name: '', kind: 'cash', amount: 0, monthly: 0, updated: '' }} onCancel={close} onSave={x => { commit({ accounts: [...p.accounts, x] }); close(); }} />
+          <AccountForm a={{ id: uid(), name: '', kind: 'cash', amount: 0, monthly: 0, updated: '', cur: s.settings.currency }} onCancel={close} onSave={x => { commit({ accounts: [...p.accounts, x] }); close(); }} />
         ) : (
           <Pressable onPress={() => open('acct', 'new')} style={styles.meAdd} accessibilityRole="button"><Text style={styles.addJobTxt}>{tx('+ Add an account or loan', '+ הוסף חשבון או הלוואה')}</Text></Pressable>
         )}
@@ -2695,6 +2705,7 @@ function makeStyles() {
   addJobTxt: { fontFamily: F.black, fontSize: 17, color: C.ink },
   amountWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   amountCur: { fontFamily: F.black, fontSize: 18, color: C.ink },
+  curChip: { minWidth: 34, height: 34, borderRadius: 12, borderWidth: 2.5, borderColor: C.line, backgroundColor: C.white, alignItems: 'center', justifyContent: 'center' },
   pickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
   editCard: { backgroundColor: C.field2, borderRadius: 20, padding: 12, marginVertical: 6, borderWidth: 3, borderColor: C.line },
   editTitle: { fontFamily: F.black, fontSize: 17, color: C.ink, marginBottom: 8 },
