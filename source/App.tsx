@@ -38,6 +38,7 @@ import { quoteOfDay } from './src/quotes';
 import { TimeWheel, restyleWheel } from './src/Wheel';
 import { Dial, Toast, restyleDial } from './src/Dial';
 import { setMusic } from './src/music';
+import { Cur, currency, rateInfo, refreshRate, setCurrency } from './src/fx';
 
 type Tab = 'clock' | 'month' | 'me' | 'settings';
 const TABS: Tab[] = ['clock', 'month', 'me', 'settings'];
@@ -155,6 +156,17 @@ function Root() {
     reload: async () => { setData(await loadAll()); },
   }, [data]);
 
+  // Keep the dollar rate fresh: on launch and whenever the app comes back to the front.
+  const [, setFxTick] = useState(0);
+  React.useEffect(() => {
+    if (NATIVE) return;
+    const go = () => { refreshRate().then(ch => { if (ch) setFxTick(n => n + 1); }); };
+    go();
+    const vis = () => { if (!document.hidden) go(); };
+    document.addEventListener('visibilitychange', vis);
+    return () => document.removeEventListener('visibilitychange', vis);
+  }, []);
+
   const musicOn = !!store?.settings.music;
   React.useEffect(() => { if (!NATIVE && store) setMusic(musicOn); }, [musicOn, !!store]);
 
@@ -168,6 +180,7 @@ function Root() {
 
   if (!store) return <View style={{ flex: 1, backgroundColor: C.clockBg }} />;
   setLang(store.settings.lang);
+  setCurrency(store.settings.currency);
 
   return (
     <View key={store.settings.lang + scheme} {...({ dir: he ? 'rtl' : 'ltr', lang: store.settings.lang } as object)}
@@ -228,6 +241,69 @@ function HideBtn({ s, style }: { s: Store; style?: object }) {
       </View>
       <Text style={[styles.hideTxt, on && { color: C.sun }]}>{on ? tx('Show', 'הצג') : tx('Hide', 'הסתר')}</Text>
     </Pressable>
+  );
+}
+
+// The ₪ button: switch every amount between shekels and dollars, at today's official rate.
+function CurrencyBtn({ s }: { s: Store }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [, bump] = useState(0);
+  const usd = s.settings.currency === 'USD';
+  const info = rateInfo();
+  const pick = (c: Cur) => {
+    tap(); s.commitSettings({ ...s.settings, currency: c });
+    if (c === 'USD' && !info) { setBusy(true); refreshRate(true).finally(() => { setBusy(false); bump(n => n + 1); }); }
+  };
+  const update = () => { tap(); setBusy(true); refreshRate(true).then(ok => { if (ok) cheer(); }).finally(() => { setBusy(false); bump(n => n + 1); }); };
+  const day = info ? info.date.split('-').reverse().slice(0, 2).map(Number).join('.') : '';
+  const src = info?.source === 'Bank of Israel' ? tx('Bank of Israel representative rate', 'השער היציג של בנק ישראל') : info?.source === 'European Central Bank' ? tx('European Central Bank rate', 'שער הבנק המרכזי האירופי') : info?.source ?? '';
+  return (
+    <>
+      <Pressable onPress={() => { tap(); setOpen(true); refreshRate().then(ch => ch && bump(n => n + 1)); }} hitSlop={8} accessibilityRole="button"
+        accessibilityLabel={tx('Currency: shekels or dollars', 'מטבע: שקלים או דולרים')} style={[styles.musicBtn, usd && { backgroundColor: C.sun }]}>
+        <Text style={[styles.musicNote, { fontSize: 17, marginTop: 0 }, usd && { color: C.onBright }]}>{usd && info ? '$' : '₪'}</Text>
+      </Pressable>
+      {open && (
+        <Modal transparent animationType="slide" onRequestClose={() => setOpen(false)}>
+          <Pressable style={styles.scrim} onPress={() => setOpen(false)} accessibilityLabel={tx('Close', 'סגור')} />
+          <View style={[styles.sheet, { padding: 22, paddingBottom: 38 }]}>
+            <View style={styles.sheetHead}>
+              <Text style={[styles.sheetTitle, { flex: 1 }]}>{tx('Show amounts in', 'להציג סכומים ב')}</Text>
+              <Pressable onPress={() => { tap(); setOpen(false); }} style={[styles.doneTop, styles.lift]} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.doneTopTxt}>{tx('Done', 'סיום')}</Text>
+              </Pressable>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              {([['ILS', '₪', tx('Shekels', 'שקלים')], ['USD', '$', tx('Dollars', 'דולרים')]] as [Cur, string, string][]).map(([c, sy, name]) => {
+                const on = (s.settings.currency ?? 'ILS') === c;
+                return (
+                  <Pressable key={c} onPress={() => pick(c)} accessibilityRole="radio" accessibilityState={{ selected: on }}
+                    style={[styles.curOpt, styles.lift, on && { backgroundColor: C.sun }]}>
+                    <Text style={[styles.curSym, on && { color: C.onBright }]}>{sy}</Text>
+                    <Text style={[styles.curName, on && { color: C.onBright }]}>{name}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={[styles.jobCard, { marginTop: 16 }]}>
+              {info ? (
+                <>
+                  <Text style={styles.curRate}>1 $ = ₪{info.rate.toFixed(3)}</Text>
+                  <Text style={styles.toggleHint}>{tx(`${src}, ${day}. It updates on every business day, and the app checks for a new one every few hours.`, `${src}, ${day}. הוא מתעדכן בכל יום עסקים, והאפליקציה בודקת אם יש חדש כל כמה שעות.`)}</Text>
+                </>
+              ) : (
+                <Text style={styles.toggleTxt}>{busy ? tx("Getting today's rate…", 'מביא את השער של היום…') : tx('No rate yet. Connect to the internet and tap Update.', 'עוד אין שער. התחבר לאינטרנט ולחץ על עדכון.')}</Text>
+              )}
+              <Pressable onPress={update} disabled={busy} accessibilityRole="button" style={[styles.smallBtn, { marginTop: 10, alignSelf: 'flex-start' }, busy && { opacity: 0.5 }]}>
+                <Text style={styles.smallBtnTxt}>{busy ? tx('Updating…', 'מעדכן…') : tx('Update the rate', 'עדכן את השער')}</Text>
+              </Pressable>
+            </View>
+            <Text style={[styles.toggleHint, { marginTop: 12 }]}>{tx('Only the display changes. You still type amounts in shekels, and the PDF report stays in shekels like your payslip.', 'רק התצוגה משתנה. את הסכומים ממשיכים להקליד בשקלים, ודוח ה-PDF נשאר בשקלים כמו התלוש.')}</Text>
+          </View>
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -480,6 +556,7 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
         <View style={styles.topBtns}>
           <View style={styles.btnPair}>
             <MusicBtn s={s} />
+            <CurrencyBtn s={s} />
             <HideBtn s={s} />
           </View>
           <LangBtn s={s} />
@@ -642,7 +719,7 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
       <View style={[styles.totalCard, styles.lift]}>
         <View style={styles.totalHead}>
           <Text style={[styles.totalBig, { flex: 1, fontSize: bigSize }, mk.on && styles.totalMasked]}>{bigText}</Text>
-          <HideBtn s={s} style={styles.hideOnCard} />
+          <View style={[styles.btnPair, { marginTop: 8 }]}><CurrencyBtn s={s} /><HideBtn s={s} style={[styles.hideOnCard, { marginTop: 0 }]} /></View>
         </View>
         <Text style={styles.totalSmall}>
           {mk.on ? tx('Hours and workdays are hidden', 'השעות וימי העבודה מוסתרים') : anyRate ? tx(`${fmtDuration(sum.netMs)} over ${nDays(sum.days)}, before tax`, `${fmtDuration(sum.netMs)} ב-${nDays(sum.days)}, לפני מס`)
@@ -923,8 +1000,11 @@ function ReportBtn({ s, y, m }: { s: Store; y: number; m: number }) {
   const [msg, setMsg] = useState('');
   const make = async () => {
     tap(); setMsg(''); setState('making');
+    // The report is a record next to the payslip, so it is always in shekels.
+    const was = currency(); setCurrency('ILS');
     try { setState(await makeMonthReport(s, y, m)); cheer(); }
     catch { setState('idle'); setMsg(tx("The PDF couldn't be made. Try again.", 'לא הצלחתי ליצור את ה-PDF. נסה שוב.')); }
+    finally { setCurrency(was); }
   };
   const share = async () => {
     if (typeof state !== 'object') return;
@@ -1681,7 +1761,7 @@ function MeScreen({ s, now }: { s: Store; now: number }) {
     <ScrollView contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
       <View style={styles.monthHead}>
         <Text style={styles.monthTitle} accessibilityRole="header">{s.settings.name || tx('Me', 'אני')}</Text>
-        <HideBtn s={s} />
+        <View style={styles.btnPair}><CurrencyBtn s={s} /><HideBtn s={s} /></View>
       </View>
 
       {/* Who you are: feeds the age line and the tax credit points */}
@@ -2404,6 +2484,10 @@ function makeStyles() {
   },
   hideTxt: { fontFamily: F.black, fontSize: 14, color: C.ink },
   btnPair: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  curOpt: { flex: 1, backgroundColor: C.white, borderRadius: 22, borderWidth: 3, borderColor: C.line, paddingVertical: 16, alignItems: 'center' },
+  curSym: { fontFamily: F.black, fontSize: 40, color: C.ink },
+  curName: { fontFamily: F.bold, fontSize: 16, color: C.ink, marginTop: 2 },
+  curRate: { fontFamily: F.black, fontSize: 26, color: C.ink, fontVariant: ['tabular-nums'] },
   musicBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 2.5, borderColor: C.line, backgroundColor: C.white, alignItems: 'center', justifyContent: 'center' },
   musicNote: { fontFamily: F.black, fontSize: 19, color: C.ink, marginTop: -2 },
   musicSlash: { position: 'absolute', width: 26, height: 2.5, borderRadius: 2, backgroundColor: C.coral, transform: [{ rotate: '-40deg' }] },

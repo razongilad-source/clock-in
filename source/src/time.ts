@@ -1,3 +1,4 @@
+import { convert, inDollars, sym } from './fx';
 import { Shift } from './store';
 import { dayShort, isHe } from './i18n';
 
@@ -19,5 +20,10 @@ export function fmtClock(ms: number) {
   const s = Math.floor(ms / 1000);
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
 }
-export const money = (n: number) => `₪${Math.round(n).toLocaleString('en-US')}`;
+// Shekels, or dollars when the dollar view is on. Small dollar amounts keep their cents.
+export const money = (n: number) => {
+  const v = convert(n);
+  const small = inDollars() && Math.abs(v) < 100 && Math.round(v) !== v;
+  return `${sym()}${(small ? Math.round(v * 100) / 100 : Math.round(v)).toLocaleString('en-US', small ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : undefined)}`;
+};
 export const dayLabel = (t: number) => { const d = new Date(t); return `${dayShort(d.getDay())} ${hhmm(t)}`; };

@@ -41,7 +41,8 @@ export type Settings = {
   boardOpen: boolean;       // the This month board is expanded
   theme: 'auto' | 'light' | 'dark'; // auto follows the iPhone's appearance
   birth: string;            // YYYY-MM-DD, or ''
-  music: boolean;           // background music, starts on the first tap
+  music: boolean;
+  currency: 'ILS' | 'USD';  // how amounts are shown; they are always stored in shekels           // background music, starts on the first tap
   degreeEnd: number;        // year the first degree ends, 0 if not set: one credit point in each of the 3 tax years after
 };
 // The Me page (see profile.ts): typed in by hand, kept on this phone.
@@ -79,7 +80,7 @@ export const JOB_COLORS = ['#19D3A2', '#FF5C5C', '#4DA3FF', '#FF7AC6', '#FFC933'
 export const defaultSettings: Settings = {
   name: 'Gilad', activeJobId: '', remind: true, hour: 7, minute: 30,
   goal: 0, points: 2.25, soldier: true, soldierFrom: '2025-07', soldierTo: '2028-06', pension: 0,
-  lastBackup: null, pushToken: null, privacy: false, lang: 'en', boardOpen: false, theme: 'auto', birth: '', degreeEnd: 0, music: true,
+  lastBackup: null, pushToken: null, privacy: false, lang: 'en', boardOpen: false, theme: 'auto', birth: '', degreeEnd: 0, music: true, currency: 'ILS',
 };
 
 export const jobDefaults = {

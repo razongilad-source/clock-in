@@ -17,6 +17,7 @@ const web = typeof window !== 'undefined' && typeof document !== 'undefined';
 async function load() {
   if (buf || !ctx) return;
   const res = await fetch('music.m4a');
+  if (!res.ok) throw new Error('no music file');
   const data = await res.arrayBuffer();
   buf = await new Promise<AudioBuffer>((ok, bad) => ctx!.decodeAudioData(data, ok, bad));
 }

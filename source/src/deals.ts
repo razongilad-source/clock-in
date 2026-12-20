@@ -1,5 +1,6 @@
 import { Deal } from './store';
 import { tx } from './i18n';
+import { convert, sym } from './fx';
 
 // One-off sales of his own things to people he knows. Once he marks the money as received, the profit joins
 // the month's income and goal, the way tips do. No tax comes off it, and the PDF report stays work only.
@@ -7,8 +8,8 @@ import { tx } from './i18n';
 // Shekels, with agorot only when there are any.
 const agorot = (n: number) => Math.round(n * 100) / 100;
 export const cash = (n: number) => {
-  const v = agorot(n);
-  return `₪${v.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 })}`;
+  const v = agorot(convert(n));
+  return `${sym()}${v.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 })}`;
 };
 
 // Reads a typed amount: "1,200" is a thousand, "12,5" is twelve and a half. null when nothing usable was typed.
