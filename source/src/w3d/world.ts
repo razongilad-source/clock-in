@@ -20,14 +20,19 @@ export type WorldEvent =
   | { type: 'item'; id: string }
   | { type: 'avatar' }
   | { type: 'floor' }
-  | { type: 'engine'; state: 'off' | 'cranking' | 'running' };
+  | { type: 'engine'; state: 'off' | 'cranking' | 'running' }
+  | { type: 'error'; message: string }
+  | { type: 'lost' }
+  | { type: 'restored' };
 
 const cache: { kit?: Promise<Kit>; people?: Promise<Sources> } = {};
+// Loads both model files once; a failed download is forgotten so the next try starts fresh.
 export function preload(kitUrl: string, peopleUrl: string) {
-  cache.kit ||= loadKit(kitUrl);
-  cache.people ||= loadPeople(peopleUrl);
+  cache.kit ||= loadKit(kitUrl).catch((e) => { cache.kit = undefined; throw new Error('kit: ' + (e?.message || e)); });
+  cache.people ||= loadPeople(peopleUrl).catch((e) => { cache.people = undefined; throw new Error('people: ' + (e?.message || e)); });
   return Promise.all([cache.kit, cache.people]);
 }
+const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 
 // ---------- navigation on a 20 cm grid ----------
 const CELL = 0.2;
@@ -198,8 +203,15 @@ export class World3D {
   private after(sec: number, fn: () => void) { this.timers.push({ at: this.t + sec, fn }); }
 
   constructor(public canvas: HTMLCanvasElement, private kit: Kit, private people: Sources, look: HumanLook, opts: { dark?: boolean; low?: boolean } = {}) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    try {
+      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    } catch (e) {
+      throw new Error('webgl: ' + ((e as Error)?.message || e));
+    }
+    canvas.addEventListener('webglcontextlost', (ev) => { ev.preventDefault(); this.stop(); if (!this.disposed) this.onEvent?.({ type: 'lost' }); });
+    canvas.addEventListener('webglcontextrestored', () => { if (this.disposed) return; this.onEvent?.({ type: 'restored' }); this.start(); });
+    this.lowQ = !!opts.low;
+    this.renderer.setPixelRatio(opts.low ? 1.25 : Math.min(2, window.devicePixelRatio || 1));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -213,7 +225,8 @@ export class World3D {
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight('#fff1dc', 2.6);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(opts.low ? 1024 : 2048, opts.low ? 1024 : 2048);
+    const sm = opts.low || IOS ? 1024 : 2048;
+    this.sun.shadow.mapSize.set(sm, sm);
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.02;
     Object.assign(this.sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8, near: 1, far: 40 });
@@ -276,7 +289,11 @@ export class World3D {
 
   static async create(canvas: HTMLCanvasElement, look: HumanLook, urls: { kit: string; people: string }, opts: { dark?: boolean; low?: boolean } = {}) {
     const [kit, people] = await preload(urls.kit, urls.people);
-    return new World3D(canvas, kit, people, look, opts);
+    try {
+      return new World3D(canvas, kit, people, look, opts);
+    } catch (e) {
+      throw new Error('scene: ' + ((e as Error)?.message || e));
+    }
   }
 
   resize(w: number, h: number) {
@@ -536,11 +553,18 @@ export class World3D {
 
   // ---------- per-frame ----------
   start() {
+    cancelAnimationFrame(this.raf);
     const loop = (now: number) => {
       const dt = Math.min(0.05, (now - (this.last || now)) / 1000);
       this.last = now;
-      this.step(dt);
-      this.composer.render(dt);
+      try {
+        this.step(dt);
+        this.composer.render(dt);
+      } catch (e) {
+        // never die silently: stop and tell the screen what broke
+        this.onEvent?.({ type: 'error', message: 'frame: ' + ((e as Error)?.message || e) });
+        return;
+      }
       this.frames++;
       this.fpsT += dt;
       if (this.fpsT > 2) { this.fps = this.frames / this.fpsT; this.frames = 0; this.fpsT = 0; if (this.fps < 34 && !this.lowQ) this.setLow(true); }
@@ -670,13 +694,26 @@ export class World3D {
     return { x: ((v.x + 1) / 2) * this.w, y: ((1 - v.y) / 2) * this.h };
   }
 
+  private disposed = false;
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.stop();
     this.engine.dispose();
-    this.renderer.dispose();
+    const mats = new Set<THREE.Material>();
     this.scene.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.geometry) m.geometry.dispose();
+      if (m.material) (Array.isArray(m.material) ? m.material : [m.material]).forEach((x) => mats.add(x));
     });
+    mats.forEach((m) => {
+      for (const v of Object.values(m)) if (v && (v as THREE.Texture).isTexture) (v as THREE.Texture).dispose();
+      m.dispose();
+    });
+    this.scene.environment?.dispose();
+    this.composer.dispose();
+    this.renderer.dispose();
+    // hand the graphics memory back to the phone right away instead of waiting for garbage collection
+    this.renderer.forceContextLoss();
   }
 }

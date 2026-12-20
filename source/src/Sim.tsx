@@ -21,7 +21,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d1';
+const BUILD = '3d2';
 const ASSETS = { kit: `kit.glb?v=${BUILD}`, people: `people.glb?v=${BUILD}` };
 let libP: Promise<WorldLib> | null = null;
 function worldLib(): Promise<WorldLib> {
@@ -40,6 +40,15 @@ function worldLib(): Promise<WorldLib> {
 const PKEY = 'sim.portrait.v3';
 const readPortrait = () => { try { return localStorage.getItem(PKEY); } catch { return null; } };
 const savePortrait = (u: string) => { try { localStorage.setItem(PKEY, u); } catch { /* storage full or blocked */ } };
+// renders the Me card's picture on a short-lived canvas (only when no world is on screen, to spare the phone's memory)
+async function makePortrait(look: Look): Promise<string | null> {
+  try {
+    const lib = await worldLib();
+    const people = (await lib.preload(ASSETS.kit, ASSETS.people))[1];
+    const st = new lib.AvatarStage(document.createElement('canvas'), people, look);
+    try { const u = st.portrait(); savePortrait(u); return u; } finally { st.dispose(); }
+  } catch { return null; }
+}
 
 /* ------------------------------------------------------------------ the card at the top of Me */
 
@@ -92,7 +101,7 @@ export function SimCard({ s, now }: { s: SimStore; now: number }) {
         <Creator initial={look} name={s.settings.name} startCat={startCat} onClose={() => setOpen(look ? 'world' : null)}
           onSave={(l, pic) => { s.commitSim({ ...s.sim, look: l }); if (pic) { savePortrait(pic); setPortrait(pic); } setOpen('world'); }} />
       )}
-      {open === 'world' && look && <World s={s} look={look} onClose={() => { setOpen(null); setPortrait(readPortrait()); }} onEdit={(cat) => { setStartCat(cat); setOpen('create'); }} />}
+      {open === 'world' && look && <World s={s} look={look} onClose={() => { setOpen(null); const p = readPortrait(); setPortrait(p); if (!p) setTimeout(() => { makePortrait(look).then(u => u && setPortrait(u)); }, 700); }} onEdit={(cat) => { setStartCat(cat); setOpen('create'); }} />}
     </>
   );
 }
@@ -257,6 +266,8 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   const [menu, setMenu] = useState(false);
   const [engine, setEngine] = useState<'off' | 'cranking' | 'running'>('off');
   const [load, setLoad] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [why, setWhy] = useState('');
+  const [gen, setGen] = useState(0); // a new canvas for every attempt
   const fresh = UNLOCKS.filter(u => qualifies(u, stats) && !s.sim.seen.includes(u.id));
   const [celebrate, setCelebrate] = useState(fresh.length > 0);
   const hide = s.settings.privacy;
@@ -272,12 +283,18 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
 
   useEffect(() => { setSfx(s.settings.music); world.current?.setMuted(!s.settings.music); }, [s.settings.music]);
 
-  // create the 3D world once
+  // create the 3D world; if the full-quality world fails, rebuild it on a fresh canvas in a lighter mode
+  // a phone that could not run full quality once starts in the lighter mode next time
+  const lowRef = useRef((() => { try { return localStorage.getItem('world.low') === '1'; } catch { return false; } })());
   useEffect(() => {
-    if (!WEB || !glRef.current || !size.w || world.current) return;
+    if (!WEB || !glRef.current || !size.w) return;
     let dead = false;
-    worldLib().then(async lib => {
-      const w = await lib.World3D.create(glRef.current!, look, ASSETS, { dark: isDark() });
+    let made: World3D | null = null;
+    setLoad('loading');
+    (async () => {
+      const lib = await worldLib().catch((e) => { throw new Error('world.js: ' + (e?.message || e)); });
+      const w = await lib.World3D.create(glRef.current!, look, ASSETS, { dark: isDark(), low: lowRef.current });
+      made = w;
       if (dead) { w.dispose(); return; }
       w.resize(size.w, size.h);
       w.setMuted(!s.settings.music);
@@ -286,23 +303,22 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
       w.onScreens = (sc, place, t) => drawScreens(sc, place, t);
       world.current = w;
       (window as unknown as { __world?: World3D }).__world = w;
-      // first visit after an update: make the Me card's portrait from the current look
-      if (!readPortrait()) {
-        try {
-          const cv = document.createElement('canvas');
-          const people = (await lib.preload(ASSETS.kit, ASSETS.people))[1];
-          const st = new lib.AvatarStage(cv, people, look);
-          savePortrait(st.portrait());
-          st.dispose();
-        } catch { /* the card keeps its emoji */ }
-      }
       enter(scene, w);
       w.start();
       setLoad('ready');
-    }).catch(() => !dead && setLoad('error'));
+    })().catch((e) => {
+      if (dead) return;
+      const msg = String(e?.message || e);
+      try { localStorage.setItem('world.err', msg); } catch { /* ignore */ }
+      if (made) made.dispose();
+      world.current = null;
+      if (!lowRef.current) { lowRef.current = true; try { localStorage.setItem('world.low', '1'); } catch { /* ignore */ } setGen(g => g + 1); return; }
+      setWhy(msg.slice(0, 160));
+      setLoad('error');
+    });
     return () => { dead = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.w > 0]);
+  }, [size.w > 0, gen]);
   useEffect(() => () => { world.current?.dispose(); world.current = null; }, []);
   useEffect(() => { if (world.current && size.w) world.current.resize(size.w, size.h); }, [size.w, size.h]);
   useEffect(() => { world.current?.setLook(look); }, [look]);
@@ -344,6 +360,9 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
 
   function onWorldEvent(ev: WorldEvent) {
     const w = world.current; if (!w) return;
+    if (ev.type === 'error') { setWhy(ev.message.slice(0, 160)); setLoad('error'); try { localStorage.setItem('world.err', ev.message); } catch { /* ignore */ } return; }
+    if (ev.type === 'lost') { setWhy(tx('The phone paused the 3D view to save memory.', 'הטלפון השהה את התצוגה כדי לחסוך בזיכרון.')); setLoad('error'); return; }
+    if (ev.type === 'restored') { setLoad('ready'); return; }
     if (ev.type === 'engine') { setEngine(ev.state); if (ev.state === 'running') showToast(tx('Vroom! Black Ford Focus Sport, 2012, 1.6 🏁', 'ברררום! פורד פוקוס ספורט שחורה, 2012, 1.6 🏁')); return; }
     if (ev.type === 'floor') { sfx.step(); setMenu(false); return; }
     if (ev.type === 'avatar') {
@@ -518,16 +537,25 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
           <View style={{ flex: 1, marginTop: 6 }} onLayout={ev => setSize({ w: Math.round(ev.nativeEvent.layout.width), h: Math.round(ev.nativeEvent.layout.height) })}>
             {WEB && size.w > 0 && (
               <>
-                <canvas ref={glRef} style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, display: 'block' }} />
+                <canvas key={gen} ref={glRef} style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, display: 'block' }} />
                 <canvas ref={fxRef} onPointerDown={ev => onTap(ev)} style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, display: 'block', touchAction: 'manipulation', cursor: 'pointer' }} />
               </>
             )}
             {load !== 'ready' && (
-              <View pointerEvents="none" style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', padding: 24 } as object}>
-                <Text style={{ fontSize: 40 }}>{load === 'error' ? '📡' : '🏗️'}</Text>
+              <View pointerEvents={load === 'error' ? 'auto' : 'none'} style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: load === 'error' ? (isDark() ? '#120d33' : '#EDE7FF') : 'transparent' } as object}>
+                <Text style={{ fontSize: 40 }}>{load === 'error' ? '🛠️' : '🏗️'}</Text>
                 <Text style={{ fontFamily: F.black, fontSize: 16, color: C.ink, textAlign: 'center', marginTop: 8 }}>
-                  {load === 'error' ? tx('The world could not load. Check the connection and open it again.', 'העולם לא נטען. בדוק את החיבור ופתח שוב.') : tx('Building your world…', 'בונה את העולם שלך…')}
+                  {load === 'error' ? tx("The world didn't open this time.", 'העולם לא נפתח הפעם.') : tx('Building your world…', 'בונה את העולם שלך…')}
                 </Text>
+                {load === 'error' && (
+                  <>
+                    <Text selectable style={{ fontFamily: F.medium, fontSize: 12, color: C.soft, textAlign: 'center', marginTop: 6 }}>{why}</Text>
+                    <Pressable onPress={() => { sfx.tap(); world.current?.dispose(); world.current = null; setWhy(''); setGen(g => g + 1); }} accessibilityRole="button"
+                      style={{ marginTop: 12, backgroundColor: C.mint, borderRadius: 999, paddingVertical: 9, paddingHorizontal: 18, borderWidth: 2.5, borderColor: C.line }}>
+                      <Text style={{ fontFamily: F.black, fontSize: 15, color: C.onBright }}>{tx('Try again', 'נסה שוב')}</Text>
+                    </Pressable>
+                  </>
+                )}
               </View>
             )}
             <Pressable onPress={() => { sfx.tap(); const z = !zoomed; setZoomed(z); if (world.current) world.current.zoom = z ? 1 : 0; }} accessibilityRole="button"

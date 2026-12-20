@@ -103,5 +103,5 @@ export class AvatarStage {
     this.resize(keep.w, keep.h);
     return url;
   }
-  dispose() { this.stop(); this.renderer.dispose(); }
+  dispose() { this.stop(); this.renderer.dispose(); this.renderer.forceContextLoss(); }
 }

@@ -78,7 +78,9 @@ export class CanvasTex {
   canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture;
   constructor(public w: number, public h: number) {
     this.canvas = document.createElement('canvas'); this.canvas.width = w; this.canvas.height = h;
-    this.ctx = this.canvas.getContext('2d')!;
+    const g = this.canvas.getContext('2d');
+    if (!g) throw new Error(`canvas ${w}x${h} unavailable (memory)`);
+    this.ctx = g;
     this.tex = new THREE.CanvasTexture(this.canvas); this.tex.colorSpace = THREE.SRGBColorSpace; this.tex.anisotropy = 4;
   }
   update() { this.tex.needsUpdate = true; }

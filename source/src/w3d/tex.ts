@@ -16,7 +16,9 @@ function canvas(w: number, h: number) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  return [c, c.getContext('2d')!] as const;
+  const g = c.getContext('2d');
+  if (!g) throw new Error(`canvas ${w}x${h} unavailable (memory)`);
+  return [c, g] as const;
 }
 
 function toTex(c: HTMLCanvasElement, repeatX = 1, repeatY = 1, srgb = true) {

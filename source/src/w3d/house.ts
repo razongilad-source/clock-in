@@ -441,7 +441,10 @@ export function buildHouse(kit: Kit): House {
     });
   };
 
+  let lastMode = '';
   const setTime = (mode: 'day' | 'dusk' | 'night') => {
+    if (mode === lastMode) return;
+    lastMode = mode;
     const t = windowView(mode);
     for (const v of views) { v.map?.dispose(); v.map = t; v.needsUpdate = true; }
   };
