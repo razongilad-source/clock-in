@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Human, HumanLook, Sources } from './human';
 import { blob } from './tex';
+import { IOS } from './core';
 
 export class AvatarStage {
   renderer: THREE.WebGLRenderer;
@@ -19,15 +20,19 @@ export class AvatarStage {
   close = false; // portrait framing
   constructor(public canvas: HTMLCanvasElement, src: Sources, look: HumanLook) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(Math.min(IOS ? 1.5 : 2, window.devicePixelRatio || 1));
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    const pm = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.45;
-    this.scene.add(new THREE.HemisphereLight('#fff6ea', '#9c8fb5', 0.9));
+    // iPhones skip the generated environment lighting (a heavy GPU job) and get a brighter sky light instead
+    if (!IOS) {
+      const pm = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environmentIntensity = 0.45;
+      pm.dispose();
+    }
+    this.scene.add(new THREE.HemisphereLight('#fff6ea', '#9c8fb5', IOS ? 1.35 : 0.9));
     const key = new THREE.DirectionalLight('#fff1dc', 2.4);
     key.position.set(-2, 4, 4);
     key.castShadow = true;

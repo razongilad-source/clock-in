@@ -11,7 +11,7 @@ import { House, buildHouse, D, TW, AW, GX, Spot } from './house';
 import { Human, HumanLook, Sources, loadPeople } from './human';
 import { EngineSound } from './engine';
 import { Place, buildWork, buildBar } from './places';
-import { CanvasTex } from './core';
+import { CanvasTex, IOS } from './core';
 import { blob } from './tex';
 
 export type Activity = 'idle' | 'walk' | 'sit' | 'type' | 'sleep' | 'drive' | 'cook' | 'eat' | 'wardrobe' | 'fridge' | 'tv' | 'dance' | 'smoke' | 'drink' | 'work' | 'kneel' | 'shake';
@@ -32,7 +32,6 @@ export function preload(kitUrl: string, peopleUrl: string) {
   cache.people ||= loadPeople(peopleUrl).catch((e) => { cache.people = undefined; throw new Error('people: ' + (e?.message || e)); });
   return Promise.all([cache.kit, cache.people]);
 }
-const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 // iPhones share a small graphics memory budget with the whole system, so full quality renders at 1.5x there instead of 2x
 const FULL_DPR = () => Math.min(IOS ? 1.5 : 2, window.devicePixelRatio || 1);
 
@@ -205,10 +204,12 @@ export class World3D {
   // run fn after `sec` of world time (so it follows the game clock, pauses with it)
   private after(sec: number, fn: () => void) { this.timers.push({ at: this.t + sec, fn }); }
 
-  constructor(public canvas: HTMLCanvasElement, private kit: Kit, private people: Sources, look: HumanLook, opts: { dark?: boolean; low?: boolean; safe?: boolean } = {}) {
+  constructor(public canvas: HTMLCanvasElement, private kit: Kit, private people: Sources, look: HumanLook, opts: { dark?: boolean; low?: boolean; safe?: boolean; lite?: boolean } = {}) {
+    // lite (the iPhone default): no post-processing and no generated environment lighting, the two heaviest GPU jobs
+    const direct = !!opts.safe || !!opts.lite;
     try {
       // with post-processing the canvas only shows the finished picture, so it needs no multisample buffer of its own (saves phone memory)
-      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !!opts.safe, powerPreference: 'high-performance' });
+      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: direct, powerPreference: 'high-performance' });
     } catch (e) {
       // iOS can hand out a graphics context that is already dead after its GPU process crashed; only a restart clears it
       let dead = true;
@@ -217,13 +218,14 @@ export class World3D {
     }
     canvas.addEventListener('webglcontextlost', (ev) => { ev.preventDefault(); this.stop(); if (!this.disposed) this.onEvent?.({ type: 'lost' }); });
     canvas.addEventListener('webglcontextrestored', () => { if (this.disposed) return; this.onEvent?.({ type: 'restored' }); this.start(); });
-    this.lowQ = !!opts.low || !!opts.safe;
+    this.mark('gl');
+    this.lowQ = !!opts.low || direct;
     this.renderer.setPixelRatio(opts.safe ? 1 : opts.low ? 1.25 : FULL_DPR());
     this.renderer.shadowMap.enabled = !opts.safe;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    if (!opts.safe) {
+    if (!direct) {
       const pm = new THREE.PMREMGenerator(this.renderer);
       this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
       this.scene.environmentIntensity = 0.35;
@@ -231,7 +233,7 @@ export class World3D {
     }
     this.bg.set(opts.dark ? '#120d33' : '#ede7ff');
     this.scene.background = this.bg;
-    this.hemi = new THREE.HemisphereLight('#fff6ea', '#9c8fb5', opts.safe ? 1.5 : 0.7);
+    this.hemi = new THREE.HemisphereLight('#fff6ea', '#9c8fb5', opts.safe ? 1.5 : opts.lite ? 1.25 : 0.7);
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight('#fff1dc', 2.6);
     this.sun.castShadow = !opts.safe;
@@ -287,7 +289,7 @@ export class World3D {
     this.puffMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(pc), transparent: true, depthWrite: false });
 
     // safe mode skips post-processing and draws straight to the screen
-    if (!opts.safe) {
+    if (!direct) {
       const c = new EffectComposer(this.renderer);
       if (!opts.low) {
         this.ao = new N8AOPass(this.scene, this.camera, 2, 2);
@@ -299,9 +301,14 @@ export class World3D {
     }
     this.engine.onState = (s) => this.onEvent?.({ type: 'engine', state: s });
     this.applyTime();
+    this.mark('built');
   }
+  // remembers how far the world got, so a crash of the phone's graphics can be traced next time
+  private born = performance.now();
+  mark(stage: string) { try { localStorage.setItem('world.stage', `${stage}@${((performance.now() - this.born) / 1000).toFixed(1)}s`); } catch { /* ignore */ } }
+  private ran = 0;
 
-  static async create(canvas: HTMLCanvasElement, look: HumanLook, urls: { kit: string; people: string }, opts: { dark?: boolean; low?: boolean; safe?: boolean } = {}) {
+  static async create(canvas: HTMLCanvasElement, look: HumanLook, urls: { kit: string; people: string }, opts: { dark?: boolean; low?: boolean; safe?: boolean; lite?: boolean } = {}) {
     const [kit, people] = await preload(urls.kit, urls.people);
     try {
       return new World3D(canvas, kit, people, look, opts);
@@ -580,6 +587,8 @@ export class World3D {
         return;
       }
       this.frames++;
+      if (this.ran < 2) { this.ran++; this.mark(this.ran === 1 ? 'frame1' : 'frame2'); }
+      else if (this.ran === 2 && performance.now() - this.born > 6000) { this.ran = 3; this.mark('running'); }
       this.fpsT += dt;
       if (this.fpsT > 2) { this.fps = this.frames / this.fpsT; this.frames = 0; this.fpsT = 0; if (this.fps < 34 && !this.lowQ) this.setLow(true); }
       this.raf = requestAnimationFrame(loop);
@@ -711,6 +720,7 @@ export class World3D {
   private disposed = false;
   dispose() {
     if (this.disposed) return;
+    this.mark('closed');
     this.disposed = true;
     this.stop();
     this.engine.dispose();

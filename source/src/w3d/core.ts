@@ -120,3 +120,6 @@ export function dispose(o: THREE.Object3D) {
     }
   });
 }
+
+// iPhone/iPad (including iPads that report themselves as Macs)
+export const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));

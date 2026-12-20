@@ -21,7 +21,11 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d4';
+const BUILD = '3d5';
+// iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
+const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
+const QKEY = IOS ? 'world.qi' : 'world.q';
 const ASSETS = { kit: `kit.glb?v=${BUILD}`, people: `people.glb?v=${BUILD}` };
 let libP: Promise<WorldLib> | null = null;
 let libTry = 0;
@@ -50,8 +54,10 @@ async function makePortrait(look: Look): Promise<string | null> {
   try {
     const lib = await worldLib();
     const people = (await lib.preload(ASSETS.kit, ASSETS.people))[1];
+    const mark = (m: string) => { try { localStorage.setItem('world.stage', m); } catch { /* ignore */ } };
+    mark('portrait');
     const st = new lib.AvatarStage(document.createElement('canvas'), people, look);
-    try { const u = st.portrait(); savePortrait(u); return u; } finally { st.dispose(); }
+    try { const u = st.portrait(); savePortrait(u); mark('portrait-ok'); return u; } finally { st.dispose(); }
   } catch { return null; }
 }
 
@@ -290,7 +296,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
 
   // create the 3D world; if the full-quality world fails, rebuild it on a fresh canvas in a lighter mode
   // quality steps: 0 full, 1 light, 2 safe. A phone that needed a lighter step starts there next time.
-  const tierRef = useRef((() => { try { return Math.min(2, Number(localStorage.getItem('world.q') || 0)); } catch { return 0; } })());
+  const tierRef = useRef((() => { try { return Math.min(STEPS.length - 1, Number(localStorage.getItem(QKEY) || 0)); } catch { return 0; } })());
   const [stuck, setStuck] = useState<'' | 'gpu' | 'reset'>('');
   const tries = useRef<string[]>([]);
   useEffect(() => {
@@ -301,7 +307,8 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
     setLoad('loading');
     (async () => {
       const lib = await worldLib().catch((e) => { throw new Error('world.js: ' + (e?.message || e)); });
-      const w = await lib.World3D.create(glRef.current!, look, ASSETS, { dark: isDark(), low: tier === 1, safe: tier === 2 });
+      const step = STEPS[tier];
+      const w = await lib.World3D.create(glRef.current!, look, ASSETS, { dark: isDark(), low: step === 'low', safe: step === 'safe', lite: step === 'lite' });
       made = w;
       if (dead) { w.dispose(); return; }
       w.resize(size.w, size.h);
@@ -320,9 +327,9 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
       try { localStorage.setItem('world.err', msg); } catch { /* ignore */ }
       if (made) made.dispose();
       world.current = null;
-      if (/gpu-stuck/.test(msg)) { tries.current = []; setWhy(`v${BUILD} · ${msg.slice(0, 120)}`); setStuck('gpu'); setLoad('error'); return; }
+      if (/gpu-stuck/.test(msg)) { tries.current = []; let last = ''; try { last = localStorage.getItem('world.stage') || ''; } catch { /* ignore */ } setWhy(`v${BUILD} · ${STEPS[tier]} · last: ${last} · ${msg.slice(0, 90)}`); setStuck('gpu'); setLoad('error'); return; }
       tries.current.push(`${tier}: ${msg.slice(0, 140)}`);
-      if (tier < 2) { tierRef.current = tier + 1; try { localStorage.setItem('world.q', String(tier + 1)); } catch { /* ignore */ } setGen(g => g + 1); return; }
+      if (tier < STEPS.length - 1) { tierRef.current = tier + 1; try { localStorage.setItem(QKEY, String(tier + 1)); } catch { /* ignore */ } setGen(g => g + 1); return; }
       setWhy(`v${BUILD} · ${navigator.userAgent.match(/OS [\d_]+/)?.[0] ?? ''}\n${tries.current.join('\n')}`);
       tries.current = [];
       setLoad('error');
@@ -374,10 +381,12 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
     if (ev.type === 'error') { setWhy(`v${BUILD} · ${ev.message.slice(0, 160)}`); setLoad('error'); try { localStorage.setItem('world.err', ev.message); } catch { /* ignore */ } return; }
     if (ev.type === 'lost') {
       // the phone dropped the graphics: next time start one step lighter so it doesn't happen again
-      const next = Math.min(2, tierRef.current + 1);
+      const was = tierRef.current;
+      const next = Math.min(STEPS.length - 1, was + 1);
       tierRef.current = next;
-      try { localStorage.setItem('world.q', String(next)); } catch { /* ignore */ }
-      setWhy(`v${BUILD} · lost at step ${next - 1}`); setStuck('reset'); setLoad('error'); return;
+      let stage = '';
+      try { localStorage.setItem(QKEY, String(next)); stage = localStorage.getItem('world.stage') || ''; } catch { /* ignore */ }
+      setWhy(`v${BUILD} · lost in ${STEPS[was]} after ${stage}`); setStuck('reset'); setLoad('error'); return;
     }
     if (ev.type === 'restored') { setLoad('ready'); return; }
     if (ev.type === 'engine') { setEngine(ev.state); if (ev.state === 'running') showToast(tx('Vroom! Black Ford Focus Sport, 2012, 1.6 🏁', 'ברררום! פורד פוקוס ספורט שחורה, 2012, 1.6 🏁')); return; }
@@ -577,7 +586,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
                 {load === 'error' && (
                   <>
                     <Text selectable style={{ fontFamily: F.medium, fontSize: 11, color: C.soft, textAlign: 'center', marginTop: 8, maxWidth: 320, wordBreak: 'break-word', overflowWrap: 'anywhere' } as object}>{why}</Text>
-                    <Pressable onPress={() => { sfx.tap(); world.current?.dispose(); world.current = null; setWhy(''); setStuck(''); if (stuck !== 'reset') { tierRef.current = 0; try { localStorage.removeItem('world.q'); } catch { /* ignore */ } } setGen(g => g + 1); }} accessibilityRole="button"
+                    <Pressable onPress={() => { sfx.tap(); world.current?.dispose(); world.current = null; setWhy(''); setStuck(''); if (stuck !== 'reset') { tierRef.current = 0; try { localStorage.removeItem(QKEY); } catch { /* ignore */ } } setGen(g => g + 1); }} accessibilityRole="button"
                       style={{ marginTop: 12, backgroundColor: C.mint, borderRadius: 999, paddingVertical: 9, paddingHorizontal: 18, borderWidth: 2.5, borderColor: C.line }}>
                       <Text style={{ fontFamily: F.black, fontSize: 15, color: C.onBright }}>{tx('Try again', 'נסה שוב')}</Text>
                     </Pressable>
