@@ -52,6 +52,7 @@ function shell(root: THREE.Group, W: number, D: number, floorMat: THREE.Material
     m.rotation.y = -Math.PI / 2;
     m.position.set(x + T / 2, 0, 0);
     m.castShadow = m.receiveShadow = true;
+    m.userData.wallX = x;
     root.add(m);
   }
   for (const o of windows) {

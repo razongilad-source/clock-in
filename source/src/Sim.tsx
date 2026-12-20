@@ -21,7 +21,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d5';
+const BUILD = '3d6';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
@@ -505,6 +505,42 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
     w.tap(x, y);
   };
 
+  // camera gestures: one finger drags to orbit, two fingers pinch to zoom, a short tap still walks / interacts
+  const ptrs = useRef(new Map<number, { x: number; y: number; sx: number; sy: number; t: number }>());
+  const gest = useRef({ moved: false, multi: false, pinchD: 0 });
+  const twoDist = () => { const v = [...ptrs.current.values()]; return v.length < 2 ? 0 : Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y); };
+  const onDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+    ptrs.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, sx: ev.clientX, sy: ev.clientY, t: performance.now() });
+    if (ptrs.current.size === 1) gest.current = { moved: false, multi: false, pinchD: 0 };
+    else { gest.current.multi = true; gest.current.pinchD = twoDist(); }
+  };
+  const onMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    const p = ptrs.current.get(ev.pointerId); if (!p) return;
+    const dx = ev.clientX - p.x, dy = ev.clientY - p.y;
+    p.x = ev.clientX; p.y = ev.clientY;
+    const w = world.current; if (!w) return;
+    if (ptrs.current.size >= 2) {
+      const d = twoDist();
+      if (gest.current.pinchD > 0 && d > 0) w.pinch(d / gest.current.pinchD);
+      gest.current.pinchD = d; gest.current.moved = true;
+      return;
+    }
+    if (gest.current.multi) return; // the finger left over after a pinch doesn't spin the camera
+    if (!gest.current.moved && Math.hypot(ev.clientX - p.sx, ev.clientY - p.sy) < 9) return;
+    gest.current.moved = true;
+    if (zoomed === false) setZoomed(true);
+    w.orbit(dx, dy);
+  };
+  const onUp = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    const p = ptrs.current.get(ev.pointerId);
+    ptrs.current.delete(ev.pointerId);
+    if (!p) return;
+    if (ptrs.current.size === 0 && !gest.current.moved && !gest.current.multi && performance.now() - p.t < 600) onTap(ev);
+    if (ptrs.current.size < 2) gest.current.pinchD = 0;
+  };
+  const onWheel = (ev: React.WheelEvent<HTMLCanvasElement>) => { world.current?.pinch(Math.exp(-ev.deltaY * 0.0015)); };
+
   const act = (fn: (w: World3D) => void) => { const w = world.current; if (w) { sfx.tap(); fn(w); } setMenu(false); };
 
   const goodNews = () => {
@@ -564,7 +600,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
             {WEB && size.w > 0 && (
               <>
                 <canvas key={gen} ref={glRef} style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, display: 'block' }} />
-                <canvas ref={fxRef} onPointerDown={ev => onTap(ev)} style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, display: 'block', touchAction: 'manipulation', cursor: 'pointer' }} />
+                <canvas ref={fxRef} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onWheel={onWheel} style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, display: 'block', touchAction: 'none', cursor: 'grab' }} />
               </>
             )}
             {load !== 'ready' && (
@@ -594,7 +630,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
                 )}
               </View>
             )}
-            <Pressable onPress={() => { sfx.tap(); const z = !zoomed; setZoomed(z); if (world.current) world.current.zoom = z ? 1 : 0; }} accessibilityRole="button"
+            <Pressable onPress={() => { sfx.tap(); const z = !zoomed; setZoomed(z); world.current?.viewAll(!z); }} accessibilityRole="button"
               accessibilityLabel={zoomed ? tx('Show the whole place', 'הצג את כל המקום') : tx('Zoom in', 'זום פנימה')}
               style={[roundBtn(), { position: 'absolute', top: 8, [isHe() ? 'left' : 'right']: 10, backgroundColor: zoomed ? C.white : C.sun }]}>
               <Text style={{ fontSize: 17 }}>{zoomed ? '🔭' : '🔍'}</Text>

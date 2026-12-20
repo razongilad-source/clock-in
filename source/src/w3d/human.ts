@@ -188,6 +188,20 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
 }
 
 // Skin tone: keep the painted detail (lips, shading) but move the hue to the chosen colour.
+// joins two non-indexed geometries that both have position, normal and color
+function mergeTwo(a: THREE.BufferGeometry, b: THREE.BufferGeometry) {
+  const g = new THREE.BufferGeometry();
+  for (const n of ['position', 'normal', 'color']) {
+    const x = a.getAttribute(n) as THREE.BufferAttribute, y = b.getAttribute(n) as THREE.BufferAttribute;
+    const arr = new Float32Array(x.count * 3 + y.count * 3);
+    for (let i = 0; i < x.count; i++) { arr[i * 3] = x.getX(i); arr[i * 3 + 1] = x.getY(i); arr[i * 3 + 2] = x.getZ(i); }
+    const o = x.count * 3;
+    for (let i = 0; i < y.count; i++) { arr[o + i * 3] = y.getX(i); arr[o + i * 3 + 1] = y.getY(i); arr[o + i * 3 + 2] = y.getZ(i); }
+    g.setAttribute(n, new THREE.BufferAttribute(arr, 3));
+  }
+  return g;
+}
+
 function skinMaterial(base: THREE.MeshStandardMaterial, skin: string) {
   const m = base.clone();
   m.vertexColors = false;
@@ -196,18 +210,27 @@ function skinMaterial(base: THREE.MeshStandardMaterial, skin: string) {
   m.roughness = 0.62;
   m.metalness = 0;
   const uSkin = { value: new THREE.Color(skin) };
+  const uFootCut = { value: 0.06 };
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uSkin = uSkin;
+    sh.uniforms.uFootCut = uFootCut;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vRawY;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRawY = position.y;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uSkin;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 uSkin;\nuniform float uFootCut;\nvarying float vRawY;')
+      .replace('void main() {', 'void main() {\n  if (vRawY < uFootCut) discard; // the foot is inside the shoe')
       .replace('#include <map_fragment>', `
         vec4 texel = texture2D( map, vMapUv );
         float l = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
         vec3 tone = uSkin * (l / 0.42);
         diffuseColor.rgb *= mix(texel.rgb, tone, 0.85);
+        // a sock between the shoe and the trouser hem
+        if (vRawY < uFootCut + 0.075) diffuseColor.rgb = vec3(0.93, 0.93, 0.95) * (0.9 + 0.1 * texel.r);
       `);
   };
   m.userData.uSkin = uSkin;
+  m.userData.uFootCut = uFootCut;
   m.customProgramCacheKey = () => 'skin-tone';
   return m;
 }
@@ -340,6 +363,7 @@ export class Human {
         this.body.parent!.add(mesh);
       });
     };
+    this.measureHandAndMouth();
     addHair(look.hair);
     addHair(look.beard);
     // clothes grown from the body
@@ -365,35 +389,150 @@ export class Human {
     this.play(prevClip || 'Idle_Loop', 0);
   }
 
-  // Sneakers: rigid shapes on the foot bones, sized from the bind pose so they cover the foot.
-  private addSneakers(L: ReturnType<typeof landmarks>, upper: THREE.Color, sole: THREE.Color) {
-    const upM = new THREE.MeshStandardMaterial({ color: upper, roughness: 0.55 });
-    const soM = new THREE.MeshStandardMaterial({ color: sole, roughness: 0.7 });
-    const laceM = new THREE.MeshStandardMaterial({ color: upper.clone().lerp(new THREE.Color('#ffffff'), 0.65), roughness: 0.6 });
+  // Sneakers, measured from the foot itself: every vertex that moves with the foot gives the shoe its length,
+  // width and toe-box height, so the shoe hugs the foot. Built in the mesh's bind space, then moved into the foot
+  // bone's space through the skeleton's inverse bind matrix, so it follows any animation exactly.
+  footCut = 0.06;
+  private addSneakers(_L: ReturnType<typeof landmarks>, upper: THREE.Color, sole: THREE.Color) {
+    const body = this.body;
+    const geo = body.geometry;
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const si = geo.getAttribute('skinIndex') as THREE.BufferAttribute;
+    const sw = geo.getAttribute('skinWeight') as THREE.BufferAttribute;
+    const bones = body.skeleton.bones, inv = body.skeleton.boneInverses;
+    const bindAt = (i: number) => new THREE.Vector3().setFromMatrixPosition(inv[i].clone().invert());
+    const SOLE = 0.021; // a normal sneaker sole is about 2 cm
+    let collarMax = 0;
+    const made: { mesh: THREE.Mesh; bone: THREE.Bone }[] = [];
     for (const side of ['l', 'r']) {
-      const foot = this.bones.get('foot_' + side);
-      const tip = this.bones.get('ball_leaf_' + side) || this.bones.get('ball_' + side);
-      if (!foot || !tip) continue;
-      this.model.updateMatrixWorld(true);
-      const a = new THREE.Vector3().setFromMatrixPosition(foot.matrixWorld);
-      const b = new THREE.Vector3().setFromMatrixPosition(tip.matrixWorld);
-      const heel = a.z - 0.075, toe = b.z + 0.035, len = toe - heel, mid = (heel + toe) / 2;
-      const g = new THREE.Group();
-      const soleMesh = new THREE.Mesh(new RoundedBoxGeometry(0.112, 0.034, len, 3, 0.016), soM);
-      soleMesh.position.set(a.x, 0.017, mid);
-      const up = new THREE.Mesh(new RoundedBoxGeometry(0.104, 0.092, len - 0.03, 4, 0.042), upM);
-      up.position.set(a.x, 0.034 + 0.042, mid - 0.006);
-      const collar = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.05, 0.11, 3, 0.022), upM);
-      collar.position.set(a.x, 0.105, heel + 0.06);
-      const lace = new THREE.Mesh(new RoundedBoxGeometry(0.05, 0.012, 0.09, 2, 0.005), laceM);
-      lace.position.set(a.x, 0.122, mid + 0.02);
-      lace.rotation.x = -0.35;
-      g.add(soleMesh, up, collar, lace);
-      // express the shoe in the foot bone's space so it follows the animation
-      const inv = foot.matrixWorld.clone().invert();
-      g.children.forEach((c) => { c.applyMatrix4(inv); c.castShadow = true; c.receiveShadow = true; });
-      foot.add(g);
+      const fi = bones.findIndex((b) => b.name === 'foot_' + side);
+      const bi = bones.findIndex((b) => b.name === 'ball_' + side);
+      if (fi < 0 || bi < 0) continue;
+      const own = new Set<number>();
+      bones.forEach((b, i) => { if (/^(foot|ball)/.test(b.name) && b.name.endsWith('_' + side)) own.add(i); });
+      const A = bindAt(fi), B = bindAt(bi);
+      const f = new THREE.Vector3(B.x - A.x, 0, B.z - A.z).normalize();
+      const r = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0, 1, 0)).normalize();
+      // the foot's own vertices, in a frame along the foot: s = along, q = across, y = up
+      const P: { s: number; q: number; y: number }[] = [];
+      const v = new THREE.Vector3();
+      for (let i = 0; i < pos.count; i++) {
+        let w = 0;
+        for (let k = 0; k < 4; k++) if (own.has(si.getComponent(i, k))) w += sw.getComponent(i, k);
+        if (w < 0.5) continue;
+        v.fromBufferAttribute(pos, i).applyMatrix4(body.bindMatrix);
+        P.push({ s: (v.x - A.x) * f.x + (v.z - A.z) * f.z, q: (v.x - A.x) * r.x + (v.z - A.z) * r.z, y: v.y });
+      }
+      if (P.length < 20) continue;
+      const sMin = Math.min(...P.map((p) => p.s)) - 0.01, sMax = Math.max(...P.map((p) => p.s)) + 0.014;
+      const ankleY = A.y;
+      const collar = ankleY + 0.004; // a low-top: the collar sits just under the ankle bone
+      collarMax = Math.max(collarMax, collar);
+      // per-slice outline of the foot
+      const N = 26;
+      const qa: number[] = [], qb: number[] = [], top: number[] = [];
+      for (let j = 0; j < N; j++) {
+        const s0 = sMin + ((sMax - sMin) * j) / (N - 1), ds = (sMax - sMin) / (N - 1);
+        let lo = Infinity, hi = -Infinity, ty = 0;
+        for (const p of P) if (Math.abs(p.s - s0) < ds * 0.9 && p.y < collar + 0.02) { lo = Math.min(lo, p.q); hi = Math.max(hi, p.q); ty = Math.max(ty, p.y); }
+        qa.push(lo); qb.push(hi); top.push(ty);
+      }
+      // fill gaps at the very ends, then smooth so the shoe has clean lines
+      for (let j = 0; j < N; j++) if (!isFinite(qa[j])) { const k = j < N / 2 ? qa.findIndex(isFinite) : N - 1 - [...qa].reverse().findIndex(isFinite); qa[j] = qa[k]; qb[j] = qb[k]; top[j] = top[k]; }
+      const smooth = (a: number[], n: number) => { for (let it = 0; it < n; it++) { const c = a.slice(); for (let j = 1; j < N - 1; j++) a[j] = (c[j - 1] + c[j] * 2 + c[j + 1]) / 4; } };
+      smooth(qa, 3); smooth(qb, 3); smooth(top, 4);
+      const toMesh = (s0: number, q: number, y: number) => new THREE.Vector3(A.x + f.x * s0 + r.x * q, y, A.z + f.z * s0 + r.z * q);
+      const end = (t: number) => {
+        // round the heel and the toe: 1 in the middle, easing to 0 at both tips
+        const h = Math.min(1, t / 0.1), e = Math.min(1, (1 - t) / 0.16);
+        return Math.sqrt(Math.max(0, 1 - (1 - h) * (1 - h))) * Math.sqrt(Math.max(0, 1 - (1 - e) * (1 - e)));
+      };
+      const lift = (t: number) => (t > 0.82 ? ((t - 0.82) / 0.18) ** 2 * 0.007 : 0); // a little toe spring
+      // ---- upper: a lofted tube around the foot, flattened onto the sole ----
+      const M = 20;
+      const up: number[] = [], col: number[] = [], idx: number[] = [];
+      const cU = upper, cS = sole, cTrim = upper.clone().lerp(new THREE.Color('#000000'), 0.14), lum = upper.r * 0.3 + upper.g * 0.59 + upper.b * 0.11, cLace = upper.clone().lerp(new THREE.Color(lum > 0.6 ? '#9aa0ad' : '#f4f4f4'), 0.75);
+      const ring = (j: number) => {
+        const t = j / (N - 1), e = Math.max(0.04, end(t));
+        const mid = (qa[j] + qb[j]) / 2, hw = ((qb[j] - qa[j]) / 2 + 0.008) * (0.35 + 0.65 * e);
+        const toeBox = Math.max(top[j] + 0.009, SOLE + 0.038);
+        const tp = (t < 0.42 ? collar : Math.min(collar, toeBox)) * (0.55 + 0.45 * e) + SOLE * (1 - (0.55 + 0.45 * e));
+        const bt = SOLE - 0.003;
+        for (let i = 0; i < M; i++) {
+          const a = (i / M) * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a);
+          // upper half: a soft dome; lower half: straight down onto the sole
+          const y = sn >= 0 ? bt + (tp - bt) * Math.pow(sn, 0.7) : bt;
+          const w = sn >= 0 ? c : Math.sign(c) * 1;
+          const p = toMesh(sMin + (sMax - sMin) * t, mid + hw * w, y + lift(t));
+          up.push(p.x, p.y, p.z);
+          // colour: rubber foxing along the bottom, darker heel counter, light laces on the instep
+          const k = t < 0.18 && y > SOLE + 0.006 && y < tp - 0.01 ? cTrim : cU; // a slightly darker heel counter
+          col.push(k.r, k.g, k.b);
+        }
+      };
+      for (let j = 0; j < N; j++) ring(j);
+      for (let j = 0; j < N - 1; j++) for (let i = 0; i < M; i++) {
+        const a = j * M + i, b = j * M + ((i + 1) % M), c = (j + 1) * M + i, d = (j + 1) * M + ((i + 1) % M);
+        idx.push(a, c, b, b, c, d);
+      }
+      // laces: short bars across the instep, sitting on the top of the upper
+      for (const t of [0.47, 0.53, 0.59, 0.65]) {
+        const j = Math.round(t * (N - 1)), e = Math.max(0.04, end(t));
+        const mid = (qa[j] + qb[j]) / 2, hw = ((qb[j] - qa[j]) / 2 + 0.008) * (0.35 + 0.65 * e) * 0.42;
+        const toeBox = Math.max(top[j] + 0.009, SOLE + 0.038);
+        const tp = (t < 0.42 ? collar : Math.min(collar, toeBox)) * (0.55 + 0.45 * e) + SOLE * (1 - (0.55 + 0.45 * e));
+        const s0 = sMin + (sMax - sMin) * t, y0 = tp + lift(t) + 0.0012, th = 0.0035, wd = 0.0045;
+        const corners = [[-wd, -hw, 0], [wd, -hw, 0], [wd, hw, 0], [-wd, hw, 0], [-wd, -hw, th], [wd, -hw, th], [wd, hw, th], [-wd, hw, th]]
+          .map(([ds, dq, dy]) => toMesh(s0 + ds, mid + dq, y0 + dy - Math.abs(dq) * 0.35));
+        const base = up.length / 3;
+        for (const c of corners) { up.push(c.x, c.y, c.z); col.push(cLace.r, cLace.g, cLace.b); }
+        for (const [a1, b1, c1, d1] of [[4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]) idx.push(base + a1, base + b1, base + c1, base + a1, base + c1, base + d1);
+      }
+      // close both ends with a fan
+      for (const [j, flip] of [[0, true], [N - 1, false]] as const) {
+        let cx = 0, cy = 0, cz = 0;
+        for (let i = 0; i < M; i++) { cx += up[(j * M + i) * 3]; cy += up[(j * M + i) * 3 + 1]; cz += up[(j * M + i) * 3 + 2]; }
+        const ci = up.length / 3;
+        up.push(cx / M, cy / M, cz / M); col.push(cU.r, cU.g, cU.b);
+        for (let i = 0; i < M; i++) { const a = j * M + i, b = j * M + ((i + 1) % M); if (flip) idx.push(ci, a, b); else idx.push(ci, b, a); }
+      }
+      // ---- sole: the foot's outline, a touch wider, extruded with rounded edges ----
+      const shape = new THREE.Shape();
+      const outline: [number, number][] = [];
+      for (let j = 0; j < N; j++) { const t = j / (N - 1), e = Math.max(0.04, end(t)); const mid = (qa[j] + qb[j]) / 2, hw = ((qb[j] - qa[j]) / 2 + 0.012) * (0.35 + 0.65 * e); outline.push([sMin + (sMax - sMin) * t, mid - hw]); }
+      for (let j = N - 1; j >= 0; j--) { const t = j / (N - 1), e = Math.max(0.04, end(t)); const mid = (qa[j] + qb[j]) / 2, hw = ((qb[j] - qa[j]) / 2 + 0.012) * (0.35 + 0.65 * e); outline.push([sMin + (sMax - sMin) * t, mid + hw]); }
+      outline.forEach(([a, b], i) => (i ? shape.lineTo(a, b) : shape.moveTo(a, b)));
+      const sg = new THREE.ExtrudeGeometry(shape, { depth: SOLE - 0.008, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.0035, bevelSegments: 2, curveSegments: 4 });
+      const sp = sg.getAttribute('position') as THREE.BufferAttribute;
+      const span = sMax - sMin;
+      for (let i = 0; i < sp.count; i++) {
+        const a = sp.getX(i), b = sp.getY(i), z = sp.getZ(i);
+        const p = toMesh(a, b, z + 0.004 + lift((a - sMin) / span));
+        sp.setXYZ(i, p.x, p.y, p.z);
+      }
+      sg.computeVertexNormals();
+      const sc = new Float32Array(sp.count * 3);
+      for (let i = 0; i < sp.count; i++) { sc[i * 3] = cS.r; sc[i * 3 + 1] = cS.g; sc[i * 3 + 2] = cS.b; }
+      sg.setAttribute('color', new THREE.BufferAttribute(sc, 3));
+      const ug = new THREE.BufferGeometry();
+      ug.setAttribute('position', new THREE.Float32BufferAttribute(up, 3));
+      ug.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      ug.setIndex(idx);
+      ug.computeVertexNormals();
+      // one mesh per shoe, moved from bind space into the foot bone's own space
+      const merged = mergeTwo(sg.index ? sg.toNonIndexed() : sg, ug.toNonIndexed());
+      merged.applyMatrix4(inv[fi]);
+      const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }));
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      made.push({ mesh, bone: bones[fi] });
     }
+    // bind-space vertices are relative to the skinned mesh: put the shoe under the bone with no extra offset
+    for (const m of made) m.bone.add(m.mesh);
+    (globalThis as unknown as { __bind: number[] }).__bind = body.bindMatrix.elements.slice();
+    this.footCut = collarMax - 0.006;
+    const u = (body.material as THREE.Material).userData;
+    if (u.uFootCut) u.uFootCut.value = this.footCut;
   }
 
   setHead(s: number) {
@@ -416,6 +555,113 @@ export class Human {
   }
 
   relax = 0.8; // 0 = clip as authored, 1 = straight open hands
+  // ---- holding things and bringing them to the mouth ----
+  grip = 0; // 0..1 the right hand closes around what it holds
+  carry = 0; // 0..1 the right arm holds a drink in front of the waist (elbow bent, can upright)
+  reach = 0; // 0..1 from the carry pose up to the mouth
+  sip = 0; // 0..1 how far the held drink tips at the lips
+  held: THREE.Object3D | null = null;
+  heldTop = new THREE.Vector3(0, 0.06, 0); // the drinking end of the held object, in its own space
+  private hand: null | {
+    pos: THREE.Vector3; quat: THREE.Quaternion; // where a 3.3 cm cylinder sits in the closed hand (hand-bone space)
+    curl: { bone: string; axis: THREE.Vector3; angle: number }[];
+  } = null;
+  private mouth: THREE.Vector3 | null = null; // lips, in head-bone space
+  private measureHandAndMouth() {
+    const body = this.body, bones = body.skeleton.bones, inv = body.skeleton.boneInverses;
+    const idx = (n: string) => bones.findIndex((b) => b.name === n);
+    const at = (n: string) => { const i = idx(n); return i < 0 ? null : new THREE.Vector3().setFromMatrixPosition(inv[i].clone().invert()); };
+    const rotInv = (n: string) => { const i = idx(n); const q = new THREE.Quaternion(); inv[i].decompose(new THREE.Vector3(), q, new THREE.Vector3()); return q; };
+    // the mouth: centre of the lip vertices (found by their place on the face texture)
+    const geo = body.geometry, pos = geo.getAttribute('position') as THREE.BufferAttribute, uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+    const c = new THREE.Vector3(); let n = 0; const v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) { const u = uv.getX(i), w = uv.getY(i); if (u > 0.15 && u < 0.22 && w > 0.245 && w < 0.285) { c.add(v.fromBufferAttribute(pos, i).applyMatrix4(body.bindMatrix)); n++; } }
+    const hi = idx('Head');
+    this.mouth = n > 5 && hi >= 0 ? c.multiplyScalar(1 / n).applyMatrix4(inv[hi]) : null;
+    // the right hand: wrist, knuckles and palm direction in bind space
+    const W = at('hand_r'), M = at('middle_01_r'), I = at('index_01_r'), P = at('pinky_01_r');
+    if (!W || !M || !I || !P) { this.hand = null; return; }
+    const d = M.clone().sub(W).normalize(); // along the fingers
+    const u = I.clone().sub(P).normalize(); // across the palm, pinky -> index
+    let nrm = new THREE.Vector3().crossVectors(d, u).normalize();
+    if (nrm.y > 0) nrm.negate(); // in the bind pose the palms face down
+    const C = W.clone().lerp(M, 0.78).addScaledVector(nrm, 0.033 + 0.011);
+    const hq = rotInv('hand_r');
+    const pos2 = C.clone().applyMatrix4(inv[idx('hand_r')]);
+    const qWorld = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), u); // cylinder axis along the palm width, top at the index side
+    const quat = hq.clone().multiply(qWorld);
+    // finger curls: each segment rotates around the palm-width axis toward the palm
+    const sign = Math.sign(new THREE.Vector3().crossVectors(u, d).dot(nrm)) || 1;
+    const curl: { bone: string; axis: THREE.Vector3; angle: number }[] = [];
+    for (const f of ['index', 'middle', 'ring', 'pinky']) [72, 62, 40].forEach((deg, k) => {
+      const name = `${f}_0${k + 1}_r`; if (idx(name) < 0) return;
+      curl.push({ bone: name, axis: u.clone().applyQuaternion(rotInv(name)).normalize(), angle: sign * THREE.MathUtils.degToRad(deg) });
+    });
+    // the thumb closes over the other side
+    [['thumb_01_r', 18], ['thumb_02_r', 30], ['thumb_03_r', 25]].forEach(([name, deg]) => {
+      if (idx(name as string) < 0) return;
+      curl.push({ bone: name as string, axis: d.clone().applyQuaternion(rotInv(name as string)).normalize(), angle: -sign * THREE.MathUtils.degToRad(deg as number) });
+    });
+    this.hand = { pos: pos2, quat, curl };
+  }
+  /** where to put something held in the right hand (hand-bone space), for a cylinder of radius r */
+  holdPose(r = 0.033) {
+    if (!this.hand) return { pos: new THREE.Vector3(0, 0.09, 0.04), quat: new THREE.Quaternion() };
+    return { pos: this.hand.pos.clone(), quat: this.hand.quat.clone(), r };
+  }
+  // two-bone IK for the right arm toward the mouth, blended over the animation by `reach`
+  private tmp = { a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), q: new THREE.Quaternion(), q2: new THREE.Quaternion() };
+  private reachToMouth() {
+    const S = this.bones.get('upperarm_r'), E = this.bones.get('lowerarm_r'), H = this.bones.get('hand_r'), head = this.bones.get('Head');
+    if (!S || !E || !H || !head || !this.mouth || !this.held) return;
+    const k = Math.max(this.carry, this.reach), up = this.reach;
+    const keep = [S.quaternion.clone(), E.quaternion.clone(), H.quaternion.clone()];
+    this.root.updateMatrixWorld(true);
+    const wp = (o: THREE.Object3D) => new THREE.Vector3().setFromMatrixPosition(o.matrixWorld);
+    const wq = (o: THREE.Object3D) => o.getWorldQuaternion(new THREE.Quaternion());
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(wq(this.root)).setY(0).normalize();
+    const mouthAt = head.localToWorld(this.mouth.clone()).addScaledVector(fwd, 0.012);
+    // the carry spot: in front of the waist on the right side, can upright
+    const sh = wp(S), outSide = sh.clone().sub(wp(this.bones.get('neck_01') || head)).setY(0).normalize();
+    const carryAt = sh.clone().add(new THREE.Vector3(0, -0.36, 0)).addScaledVector(fwd, 0.3).addScaledVector(outSide, -0.02);
+    const ez = up * up * (3 - 2 * up);
+    const mouth = carryAt.lerp(mouthAt, ez);
+    // 1) the can's axis: upright while carried, tipped toward the face (bottom up) while sipping
+    const a = THREE.MathUtils.degToRad((62 + 48 * this.sip) * ez);
+    const want = new THREE.Vector3(0, Math.cos(a), 0).addScaledVector(fwd, -Math.sin(a)).normalize();
+    const heldQ = wq(this.held);
+    const axisNow = new THREE.Vector3(0, 1, 0).applyQuaternion(heldQ);
+    const fix = new THREE.Quaternion().setFromUnitVectors(axisNow, want);
+    const handQ = fix.multiply(wq(H)); // target world rotation of the hand
+    // 2) wrist target: so the can's top lands on the lips
+    const topInHand = this.held.position.clone().add(this.heldTop.clone().applyQuaternion(this.held.quaternion));
+    const target = mouth.clone().sub(topInHand.applyQuaternion(handQ));
+    // 3) two-bone solve with the elbow down and out
+    const s = wp(S), e = wp(E), w = wp(H);
+    const la = s.distanceTo(e), lb = e.distanceTo(w);
+    const dv = target.clone().sub(s); const dist = THREE.MathUtils.clamp(dv.length(), 0.05, la + lb - 0.002); const dir = dv.normalize();
+    const out = s.clone().sub(wp(this.bones.get('neck_01') || head)).setY(0).normalize();
+    const pole = out.multiplyScalar(0.55).add(new THREE.Vector3(0, -1, 0)).addScaledVector(fwd, -0.1);
+    pole.addScaledVector(dir, -pole.dot(dir)).normalize();
+    const x = (la * la - lb * lb + dist * dist) / (2 * dist), h = Math.sqrt(Math.max(0, la * la - x * x));
+    const e2 = s.clone().addScaledVector(dir, x).addScaledVector(pole, h);
+    const turn = (bone: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3) => {
+      const q = new THREE.Quaternion().setFromUnitVectors(from.normalize(), to.normalize());
+      const parentQ = bone.parent ? wq(bone.parent) : new THREE.Quaternion();
+      const world = q.multiply(wq(bone));
+      bone.quaternion.copy(parentQ.invert().multiply(world));
+      bone.updateMatrixWorld(true);
+    };
+    turn(S, e.clone().sub(s), e2.clone().sub(s));
+    const e3 = wp(E), w3 = wp(H);
+    turn(E, w3.clone().sub(e3), target.clone().sub(e3));
+    const parentQ = wq(E).invert();
+    H.quaternion.copy(parentQ.multiply(handQ));
+    // blend with the animated pose
+    S.quaternion.copy(keep[0].slerp(S.quaternion, k));
+    E.quaternion.copy(keep[1].slerp(E.quaternion, k));
+    H.quaternion.copy(keep[2].slerp(H.quaternion, k));
+  }
   // a calm, living layer on top of the clips: breathing, a soft look-around, chin slightly up
   calm = 1;
   private life = 0;
@@ -440,6 +686,9 @@ export class Human {
       if (!this.rest.size) this.src.bodies[this.look.body].traverse((o) => { if (/^(index|middle|ring|pinky|thumb)_0[123]_[lr]$/.test(o.name)) this.rest.set(o.name, o.quaternion.clone()); });
       this.rest.forEach((q, n) => { const b = this.bones.get(n); if (b) b.quaternion.slerp(q, this.relax * 0.8); });
     }
+    if (this.grip > 0 && this.hand) {
+      for (const c of this.hand.curl) { const b = this.bones.get(c.bone); if (b) b.quaternion.multiply(this.tmp.q.setFromAxisAngle(c.axis, c.angle * this.grip)); }
+    }
     this.life += dt;
     if (this.calm > 0 && !this.lying) {
       const T = Human.tune, k = this.calm, t = this.life;
@@ -452,6 +701,7 @@ export class Human {
     // keep the head size after the clip has written its pose
     const h = this.bones.get('Head');
     if (h && this.look.head !== 1) h.scale.setScalar(this.look.head);
+    if (this.carry > 0.001 || this.reach > 0.001) this.reachToMouth();
   }
 }
 

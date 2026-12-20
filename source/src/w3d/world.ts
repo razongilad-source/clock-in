@@ -7,7 +7,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { N8AOPass } from 'n8ao';
 import { Kit, loadKit } from './kit';
-import { House, buildHouse, D, TW, AW, GX, Spot } from './house';
+import { House, buildHouse, D, TW, AW, GX, Spot, WALL } from './house';
 import { Human, HumanLook, Sources, loadPeople } from './human';
 import { EngineSound } from './engine';
 import { Place, buildWork, buildBar } from './places';
@@ -152,7 +152,48 @@ export class World3D {
   private path: THREE.Vector2[] = [];
   private goal: { spot: Spot; act: Activity } | null = null;
   activity: Activity = 'idle';
-  zoom = 1; // 1 = close follow, 0 = whole home
+  zoom = 1; // 1 = close follow, 0 = whole home (kept for older callers; viewAll() is the new way)
+  // ---- camera controlled by the player: drag to orbit, pinch to zoom ----
+  private yaw = 0; // 0 = looking at the open front of the room
+  private pitch = THREE.MathUtils.degToRad(34);
+  private yawS = 0;
+  private pitchS = THREE.MathUtils.degToRad(34);
+  private spanT = -1; // visible width at the target, in metres (-1 = not set yet)
+  private spanS = -1;
+  private camZ = D * 0.48;
+  private fade: { mesh: THREE.Mesh; x: number; mats: THREE.Material[]; a: number }[] = [];
+  /** one-finger drag in screen pixels */
+  orbit(dx: number, dy: number) {
+    this.yaw = THREE.MathUtils.clamp(this.yaw - dx * 0.0085, -1.95, 1.95);
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.005, THREE.MathUtils.degToRad(14), THREE.MathUtils.degToRad(72));
+  }
+  /** two-finger pinch: scale > 1 means the fingers moved apart (zoom in) */
+  pinch(scale: number) {
+    if (!(scale > 0)) return;
+    const full = this.width + 1.5;
+    this.spanT = THREE.MathUtils.clamp((this.spanT > 0 ? this.spanT : 4.8) / scale, 1.5, full);
+  }
+  /** the 🔭 button: whole place from the front, or back to a close follow */
+  viewAll(all: boolean) {
+    this.yaw = 0;
+    this.pitch = THREE.MathUtils.degToRad(34);
+    this.spanT = all ? this.width + 1.5 : Math.min(4.8, this.width + 0.6);
+    this.zoom = all ? 0 : 1;
+  }
+  private collectWalls(root: THREE.Object3D) {
+    for (const f of this.fade) f.mats.forEach((m, i) => { const o = (f.mesh.userData.origMats as THREE.Material[])[i]; if (o) (f.mesh.material as THREE.Material[])[i] = o; });
+    this.fade = [];
+    root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || typeof m.userData.wallX !== 'number') return;
+      const orig = (Array.isArray(m.material) ? m.material : [m.material]) as THREE.Material[];
+      m.userData.origMats = orig;
+      // private copies so one wall can fade without touching the others that share its paint
+      const mats = orig.map((x) => x.clone());
+      m.material = mats;
+      this.fade.push({ mesh: m, x: m.userData.wallX, mats, a: 1 });
+    });
+  }
   private camX = 5;
   private camZoom = 1;
   private sun: THREE.DirectionalLight;
@@ -165,6 +206,7 @@ export class World3D {
   private headlights: THREE.SpotLight[] = [];
   private carBase = new THREE.Vector3();
   private prop: THREE.Object3D | null = null;
+  private drinkT = 0;
   private blanket: THREE.Mesh | null = null;
   private bg = new THREE.Color('#ede7ff');
   hourOverride: number | null = null;
@@ -181,9 +223,31 @@ export class World3D {
   private lastAct: Activity = 'idle';
   focus(x: number | null) { this.focusX = x; }
   setMuted(m: boolean) { this.engine.setMuted(m); }
-  smoke() { this.leaveActivity(); this.path = []; this.goal = null; this.activity = 'smoke'; this.avatar.play('Idle_Talking_Loop', 0.3); this.setProp('cig'); this.after(24, () => { if (this.activity === 'smoke') this.stand(); }); }
-  dance() { this.leaveActivity(); this.path = []; this.goal = null; this.activity = 'dance'; this.avatar.play('Dance_Loop', 0.3); this.after(12, () => { if (this.activity === 'dance') this.stand(); }); }
-  stand() { this.leaveActivity(); this.activity = 'idle'; this.avatar.play('Idle_Calm', 0.35); }
+  smoke() { if (this.seated()) { this.after(this.stand(), () => this.smoke()); return; } this.leaveActivity(); this.path = []; this.goal = null; this.activity = 'smoke'; this.avatar.play('Idle_Talking_Loop', 0.3); this.setProp('cig'); this.after(24, () => { if (this.activity === 'smoke') this.stand(); }); }
+  dance() { if (this.seated()) { this.after(this.stand(), () => this.dance()); return; } this.leaveActivity(); this.path = []; this.goal = null; this.activity = 'dance'; this.avatar.play('Dance_Loop', 0.3); this.after(12, () => { if (this.activity === 'dance') this.stand(); }); }
+  private seated() { return this.activity === 'sit' || this.activity === 'tv' || this.activity === 'eat' || this.activity === 'type'; }
+  /** stand up; from a seat this plays the getting-up motion and steps out of the chair. Returns how long it takes. */
+  stand() {
+    const wasSeated = this.seated();
+    this.leaveActivity();
+    this.activity = 'idle';
+    if (!wasSeated) { this.avatar.play('Idle_Calm', 0.35); return 0; }
+    const ex = this.avatar.play('Sitting_Exit', 0.3, true);
+    const dur = ex ? Math.max(0.5, ex.getClip().duration - 0.2) : 0.8;
+    const r = this.avatar.root, f = r.rotation.y;
+    this.settleTo(r.position.x + Math.sin(f) * 0.22, r.position.z + Math.cos(f) * 0.22, f, dur);
+    this.busyUntil = this.t + dur;
+    this.after(dur, () => { if (this.activity === 'idle') this.avatar.play('Idle_Calm', 0.4); });
+    return dur;
+  }
+  // a short eased move of the avatar into place (no more snapping into seats or spinning on the spot)
+  private settle: { fx: number; fz: number; fr: number; tx: number; tz: number; tr: number; t: number; dur: number } | null = null;
+  private busyUntil = 0;
+  private walkV = 0;
+  private settleTo(x: number, z: number, rot: number, dur: number) {
+    const r = this.avatar.root;
+    this.settle = { fx: r.position.x, fz: r.position.z, fr: r.rotation.y, tx: x, tz: z, tr: rot, t: 0, dur };
+  }
   private lowQ = false;
   setLow(low: boolean) {
     if (low === this.lowQ || !this.composer) return;
@@ -255,6 +319,7 @@ export class World3D {
     this.house = buildHouse(kit);
     this.house.paintCar('#15161b');
     this.scene.add(this.house.root);
+    this.collectWalls(this.house.root);
     const dz = this.house.spots.doorA.z;
     this.nav = new Nav(TW, D, this.house.blocks, [{ x0: AW, x1: GX, z0: -1, z1: dz - 0.42 }, { x0: AW, x1: GX, z0: dz + 0.42, z1: D + 1 }]);
     this.places.home = { root: this.house.root, spots: this.house.spots, width: TW, nav: this.nav, screens: [this.house.tv, this.house.monitor, this.house.wallscreen], night: false };
@@ -375,6 +440,10 @@ export class World3D {
   }
 
   walkTo(x: number, z: number, then: { spot: Spot; act: Activity } | null = null) {
+    // from a chair: get up first, then go
+    if (this.seated()) { const d = this.stand(); this.after(d, () => this.walkTo(x, z, then)); return; }
+    if (this.t < this.busyUntil) { this.after(this.busyUntil - this.t, () => this.walkTo(x, z, then)); return; }
+    this.settle = null;
     this.leaveActivity();
     const p = this.avatar.root.position;
     this.path = this.nav.path(p.x, p.z, x, z);
@@ -424,9 +493,8 @@ export class World3D {
       case 'sit': case 'tv': case 'eat': case 'type': {
         // sit: back onto the seat, facing out
         const f = face;
-        r.position.set(s.x + Math.sin(f) * 0.18, 0, s.z + Math.cos(f) * 0.18);
-        r.rotation.y = f;
-        const enter = this.avatar.play('Sitting_Enter', 0.2, true);
+        this.settleTo(s.x + Math.sin(f) * 0.18, s.z + Math.cos(f) * 0.18, f, 0.55);
+        const enter = this.avatar.play('Sitting_Enter', 0.35, true);
         const next = g.act === 'type' ? 'Sitting_Talking_Loop' : g.act === 'eat' ? 'Sitting_Talking_Loop' : 'Sitting_Idle_Loop';
         if (g.act === 'eat') this.setProp('burger');
         const dur = enter ? enter.getClip().duration : 0;
@@ -443,19 +511,25 @@ export class World3D {
         break;
       }
       case 'drive': {
-        r.rotation.y = 0;
+        this.settleTo(r.position.x, r.position.z, 0, 0.35);
         this.avatar.play('Interact', 0.2, true);
         this.after(0.9, () => { if (this.activity === 'drive') { r.visible = false; this.engine.start(); } });
         break;
       }
       case 'wardrobe': case 'fridge': case 'cook': {
-        r.rotation.y = face;
-        this.avatar.play('Interact', 0.2, true);
+        this.settleTo(r.position.x, r.position.z, face, 0.35);
+        this.avatar.play('Interact', 0.3, true);
         this.after(1.6, () => {
           if (this.activity !== g.act) return;
-          if (g.act === 'fridge') this.setProp('can');
           this.avatar.play('Idle_Calm', 0.4);
           this.activity = 'idle';
+          if (g.act === 'fridge') {
+            this.setProp('can');
+            this.activity = 'drink';
+            this.drinkT = -0.7; // first turn away from the fridge to face the room, then drink
+            const f = (s.face * Math.PI) / 180, bx = r.position.x - Math.sin(f) * 0.3, bz = r.position.z - Math.cos(f) * 0.3;
+            this.settleTo(bx, bz, Math.atan2(this.width * 0.4 - bx, D * 0.75 - bz), 0.7);
+          }
         });
         break;
       }
@@ -483,6 +557,11 @@ export class World3D {
   // small props held in the right hand
   setProp(kind: 'can' | 'burger' | 'mug' | 'shaker' | 'cig' | null) {
     if (this.prop) { this.prop.removeFromParent(); this.prop = null; }
+    this.avatar.held = null;
+    this.avatar.grip = 0;
+    this.avatar.reach = 0;
+    this.avatar.sip = 0;
+    this.avatar.carry = 0;
     if (!kind) return;
     const hand = this.avatar.bones.get('hand_r');
     if (!hand) return;
@@ -506,12 +585,29 @@ export class World3D {
       tip.name = 'ember';
       g.add(tip);
       o = g;
+    } else if (kind === 'can') {
+      // a soda can: painted body, aluminium top and bottom with a ring pull
+      const g = new THREE.Group();
+      const alu = new THREE.MeshStandardMaterial({ color: '#c9ced6', metalness: 0.9, roughness: 0.25 });
+      g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.1, 24), new THREE.MeshStandardMaterial({ color: '#d7263d', metalness: 0.35, roughness: 0.3 })));
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.033, 0.012, 24), alu); top.position.y = 0.056; g.add(top);
+      const bot = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.029, 0.01, 24), alu); bot.position.y = -0.055; g.add(bot);
+      const pull = new THREE.Mesh(new THREE.TorusGeometry(0.007, 0.0018, 6, 12), alu); pull.rotation.x = Math.PI / 2; pull.position.set(0, 0.0625, 0.008); g.add(pull);
+      o = g;
     } else {
-      o = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.12, 18), new THREE.MeshStandardMaterial({ color: kind === 'can' ? '#d93a3a' : '#f4f1ea', metalness: kind === 'can' ? 0.6 : 0, roughness: 0.35 }));
+      o = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.032, 0.1, 20), new THREE.MeshStandardMaterial({ color: '#f4f1ea', roughness: 0.35 }));
     }
-    o.position.set(0, 0.09, 0.04);
+    // sit it in the closed hand (measured from the hand itself), fingers wrapped around
+    const hold = this.avatar.holdPose();
+    if (kind === 'cig') o.position.set(0, 0.09, 0.04);
+    else { o.position.copy(hold.pos); o.quaternion.copy(hold.quat); }
     hand.add(o);
+    o.traverse((m) => { m.castShadow = true; });
     this.prop = o;
+    o.userData.kind = kind;
+    this.avatar.held = kind === 'cig' ? null : o;
+    this.avatar.heldTop.set(0, kind === 'can' ? 0.062 : 0.05, 0);
+    this.avatar.grip = kind === 'cig' ? 0.45 : 1;
   }
 
   // ---------- places ----------
@@ -523,7 +619,8 @@ export class World3D {
     }
     const cur = this.places[this.placeId]!;
     const next = this.places[id]!;
-    if (cur.root !== next.root) { this.scene.remove(cur.root); this.scene.add(next.root); }
+    if (cur.root !== next.root) { this.scene.remove(cur.root); this.scene.add(next.root); this.collectWalls(next.root); }
+    this.spanS = -1; this.spanT = -1; this.yaw = 0; this.pitch = THREE.MathUtils.degToRad(34);
     if (id !== 'home') this.engine.stop();
     for (const l of this.headlights) l.visible = id === 'home';
     this.placeId = id;
@@ -607,18 +704,34 @@ export class World3D {
       if (!tgt) this.arrive();
       else {
         const dx = tgt.x - r.position.x, dz = tgt.y - r.position.z, dist = Math.hypot(dx, dz);
-        const speed = 1.2;
         if (dist < 0.05) this.path.shift();
         else {
-          const k = Math.min(1, (speed * dt) / dist);
-          r.position.x += dx * k;
-          r.position.z += dz * k;
           const want = Math.atan2(dx, dz);
           let d = want - r.rotation.y;
           d = Math.atan2(Math.sin(d), Math.cos(d));
-          r.rotation.y += d * Math.min(1, dt * 10);
+          r.rotation.y += d * (1 - Math.exp(-dt * 9));
+          // speed: slow while turning sharply, ease in at the start and out at the end
+          const last = this.path.length === 1;
+          const vMax = 1.2 * (Math.abs(d) > 1.1 ? 0.15 : Math.abs(d) > 0.6 ? 0.55 : 1) * (last ? Math.max(0.35, Math.min(1, dist / 0.5)) : 1);
+          this.walkV += (vMax - this.walkV) * (1 - Math.exp(-dt * 5));
+          const k = Math.min(1, (this.walkV * dt) / dist);
+          r.position.x += dx * k;
+          r.position.z += dz * k;
+          const wa = this.avatar.actions.get('Walk_Loop');
+          if (wa) wa.timeScale = 0.92 * Math.max(0.45, this.walkV / 1.2);
         }
       }
+    }
+    if (this.activity !== 'walk') this.walkV = 0;
+    if (this.settle) {
+      const st = this.settle;
+      st.t += dt;
+      const x = Math.min(1, st.t / st.dur), e = x * x * (3 - 2 * x);
+      let dr = st.tr - st.fr; dr = Math.atan2(Math.sin(dr), Math.cos(dr));
+      r.position.x = st.fx + (st.tx - st.fx) * e;
+      r.position.z = st.fz + (st.tz - st.fz) * e;
+      r.rotation.y = st.fr + dr * e;
+      if (x >= 1) this.settle = null;
     }
     if (this.activity !== this.lastAct) { this.lastAct = this.activity; if (this.activity === 'idle') this.idleSince = this.t; }
     if (this.autopilot && this.placeId === 'home' && this.present && this.activity === 'idle' && this.t - this.idleSince > 9 && this.engine.state === 'off') {
@@ -684,21 +797,66 @@ export class World3D {
       return true;
     });
 
-    // camera: follow the avatar across the home, or show all of it
-    this.camZoom += (this.zoom - this.camZoom) * Math.min(1, dt * 3);
+    // carry a drink with the elbow bent; let the arm swing free otherwise
+    const carrying = !!this.prop && (this.prop.userData.kind === 'can' || this.prop.userData.kind === 'mug') && !['sit', 'type', 'eat', 'tv', 'sleep', 'drive'].includes(this.activity);
+    this.avatar.carry += ((carrying ? 1 : 0) - this.avatar.carry) * (1 - Math.exp(-dt * 6));
+    if (this.activity === 'drink' && this.prop) {
+      this.drinkT += dt;
+      const cyc = 6.2, n = Math.floor(Math.max(0, this.drinkT) / cyc), t = this.drinkT < 0 ? 0 : this.drinkT - n * cyc;
+      const sm = (a: number, b: number, x: number) => { const v = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return v * v * (3 - 2 * v); };
+      this.avatar.reach = sm(0, 1.0, t) * (1 - sm(2.9, 3.9, t));
+      this.avatar.sip = sm(1.0, 1.5, t) * (1 - sm(2.5, 2.9, t));
+      if (n >= 3) { this.setProp(null); this.activity = 'idle'; }
+    }
+    // camera: follow the avatar (or show the whole place); the player can orbit and pinch
     const W = this.width;
-    const span = Math.min(4.8, W + 0.6) + (W + 1.5 - Math.min(4.8, W + 0.6)) * (1 - this.camZoom);
-    const focus = this.focusX !== null ? this.focusX : this.placeId !== 'home' ? (this.present ? r.position.x : W / 2) : this.activity === 'drive' || (!r.visible && this.engine.state !== 'off') ? car.position.x : r.position.x;
-    const half = span / 2;
-    const want = this.camZoom > 0.5 ? Math.max(half - 0.4, Math.min(W + 0.4 - half, focus)) : W / 2;
-    this.camX += (want - this.camX) * Math.min(1, dt * 2.5);
-    const cx = this.camZoom > 0.02 ? this.camX * this.camZoom + (W / 2) * (1 - this.camZoom) : W / 2;
+    const full = W + 1.5, close = Math.min(4.8, W + 0.6);
+    if (this.spanT < 0) this.spanT = this.zoom >= 0.5 ? close : full;
+    if (this.spanS < 0) this.spanS = this.spanT;
+    const k = (r: number) => 1 - Math.exp(-dt * r); // frame-rate independent easing
+    this.spanS += (this.spanT - this.spanS) * k(7);
+    this.yawS += (this.yaw - this.yawS) * k(9);
+    this.pitchS += (this.pitch - this.pitchS) * k(9);
+    const follow = THREE.MathUtils.clamp((full - this.spanS) / Math.max(0.01, full - close), 0, 1);
+    this.camZoom = follow;
+    const driving = this.activity === 'drive' || (!r.visible && this.engine.state !== 'off');
+    const focus = this.focusX !== null ? this.focusX : this.placeId !== 'home' ? (this.present ? r.position.x : W / 2) : driving ? car.position.x : r.position.x;
+    const focusZ = driving ? car.position.z : r.position.z;
+    const half = this.spanS / 2;
+    const turned = Math.min(1, Math.abs(this.yawS) / 0.8);
+    const lo = half - 0.4, hi = W + 0.4 - half;
+    const framed = lo < hi ? Math.max(lo, Math.min(hi, focus)) : W / 2;
+    const want = follow > 0.5 ? framed + (focus - framed) * turned : W / 2;
+    this.camX += (want - this.camX) * k(2.5);
+    const cx = this.camX * follow + (W / 2) * (1 - follow);
+    const zWant = D * 0.48 + (focusZ - D * 0.48) * follow * (0.35 + 0.65 * turned);
+    this.camZ += (zWant - this.camZ) * k(2.5);
+    const tz = this.camZ;
+    const ty = 0.8 + 0.25 * THREE.MathUtils.clamp((close - this.spanS) / (close - 1.5), 0, 1);
     const aspect = this.w / this.h;
-    const pitch = THREE.MathUtils.degToRad(34);
-    const tz = D * 0.48, ty = 0.8;
-    const dist = half / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) / aspect;
-    this.camera.position.set(cx, ty + Math.sin(pitch) * dist, tz + Math.cos(pitch) * dist);
+    const dist = half / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) / Math.max(0.35, aspect);
+    const cp = Math.cos(this.pitchS), sp = Math.sin(this.pitchS);
+    this.camera.position.set(cx + Math.sin(this.yawS) * cp * dist, ty + sp * dist, tz + Math.cos(this.yawS) * cp * dist);
     this.camera.lookAt(cx, ty, tz);
+    // walls standing between the camera and the avatar turn see-through
+    const cam = this.camera.position;
+    for (const f of this.fade) {
+      const across = (cam.x - f.x) * (cx - f.x) < 0;
+      let hide = false;
+      if (across) {
+        const yAt = ((f.x - cx) / (cam.x - cx)) * cam.y; // height of the line from the avatar's feet to the camera, where it crosses the wall
+        hide = yAt < WALL + 0.25;
+      }
+      const a = hide ? 0.14 : 1;
+      f.a += (a - f.a) * k(10);
+      const see = f.a < 0.985;
+      for (const m of f.mats) {
+        if (m.transparent !== see) { m.transparent = see; m.needsUpdate = true; }
+        m.opacity = see ? f.a : 1;
+        m.depthWrite = !see;
+      }
+      f.mesh.castShadow = !see;
+    }
     this.sun.position.set(cx - 5, 11, 9);
     this.sun.target.position.set(cx, 0, 2);
     this.rim.position.set(cx + 2, 7, -8);

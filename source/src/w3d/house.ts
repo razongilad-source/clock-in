@@ -121,6 +121,7 @@ export function buildHouse(kit: Kit): House {
     mesh.rotation.y = -Math.PI / 2;
     mesh.position.set(x + T / 2, 0, 0);
     mesh.castShadow = mesh.receiveShadow = true;
+    mesh.userData.wallX = x; // lets the camera see through it from the side
     root.add(mesh);
   };
   const winBed: Hole = { x0: 1.15, x1: 2.45, y0: 1.1, y1: 2.35 };
