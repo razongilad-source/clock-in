@@ -154,6 +154,14 @@ function Root() {
     reload: async () => { setData(await loadAll()); },
   }, [data]);
 
+  // Tell the loading clock on the web page that the first screen has drawn, so it can fade out.
+  const ready = !!store;
+  React.useEffect(() => {
+    if (!ready || NATIVE) return;
+    const w = window as unknown as { __clockReady?: () => void };
+    requestAnimationFrame(() => requestAnimationFrame(() => w.__clockReady?.()));
+  }, [ready]);
+
   if (!store) return <View style={{ flex: 1, backgroundColor: C.clockBg }} />;
   setLang(store.settings.lang);
 
