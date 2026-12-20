@@ -18,6 +18,8 @@ export class AvatarStage {
   private w = 1;
   private h = 1;
   close = false; // portrait framing
+  autoSpin = true; // the creator's slow turntable; off when the character talks to you
+  view: 'full' | 'bust' = 'full';
   constructor(public canvas: HTMLCanvasElement, src: Sources, look: HumanLook) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(IOS ? 1.5 : 2, window.devicePixelRatio || 1));
@@ -72,7 +74,8 @@ export class AvatarStage {
   setLook(look: HumanLook) { this.human.setLook(look); this.human.play('Idle_Calm', 0); }
   private frame() {
     const head = this.close;
-    const ty = head ? 1.62 : 1.0, dist = head ? 1.6 : 5.0;
+    const bust = !head && this.view === 'bust';
+    const ty = head ? 1.62 : bust ? 1.42 : 1.0, dist = head ? 1.6 : bust ? 3.5 : 5.0;
     this.camera.position.set(0, ty + (head ? 0.05 : 0.35), dist);
     this.camera.lookAt(0, ty, 0);
   }
@@ -80,7 +83,7 @@ export class AvatarStage {
     const loop = (now: number) => {
       const dt = Math.min(0.05, (now - (this.last || now)) / 1000);
       this.last = now;
-      if (!this.dragging) this.target += dt * 0.25;
+      if (!this.dragging) { if (this.autoSpin) this.target += dt * 0.25; else this.target += (Math.round(this.target / (Math.PI * 2)) * Math.PI * 2 - this.target) * Math.min(1, dt * 1.2); }
       this.spin += (this.target - this.spin) * Math.min(1, dt * 8);
       this.human.root.rotation.y = this.spin;
       this.human.update(dt);

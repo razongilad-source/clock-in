@@ -6,6 +6,7 @@ import { monthSummary } from '../pay';
 import { overview, monthNet, ageOf, catOf, acctOf, kindOf, perMonth } from '../profile';
 import { simStats } from './progress';
 import { toILS } from '../fx';
+import { cleanLook } from './look';
 
 export const BRAIN_URL = 'https://claude.ai/artifact/Nouo1pDTxai2Y8xuru2djN';
 export const BRAIN_PREFIX = 'CLOCKIN-BRAIN-SYNC:';
@@ -39,6 +40,7 @@ export function brainSnapshot(d: Data, now: number) {
     goal: { name: p.goalName, target: p.goal, by: p.goalBy, reachableNow: r0(o.reachable), monthsLeft: o.monthsLeft, neededPerMonth: r0(o.need), safetyMonthsTarget: p.safetyMonths },
     netWorthHistory: p.history,
     world: { level: st.level, title: st.title, totalHours: r0(st.hours), streakDays: st.streak, bestStreak: st.bestStreak },
+    look: cleanLook(d.sim.look),
   };
 }
 
@@ -81,17 +83,36 @@ export function ideaWaiting(now: number) {
   return last === 0 || lastCheckIn(now) > last;
 }
 
-/** Copy the brain's prompt and data, then open the Claude app. Call straight from a tap so the phone allows both. */
-export function openBrain(d: Data) {
-  const now = Date.now();
-  const text = brainPrompt(d, now);
+/** The brain page (a Claude page) needs iOS 26.2 or later on an iPhone; computers are fine. */
+export function brainOpensPage() {
+  const m = /(iPhone|iPad|iPod).*? OS (\d+)_(\d+)/.exec(navigator.userAgent);
+  if (!m) return true;
+  const major = Number(m[2]), minor = Number(m[3]);
+  return major > 26 || (major === 26 && minor >= 2);
+}
+
+function copy(text: string) {
   let copied = false;
   try { if (navigator.clipboard?.writeText) { navigator.clipboard.writeText(text).catch(() => {}); copied = true; } } catch { /* ignore */ }
   if (!copied) {
     // older fallback: a hidden text field and the copy command, still inside the tap
     try { const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); copied = document.execCommand('copy'); ta.remove(); } catch { /* ignore */ }
   }
+  return copied;
+}
+
+/** Open the brain: on a phone that can show Claude pages (and on computers) the brain page with your character;
+ *  on older iPhones a Claude chat with the brain's instructions. Call straight from a tap so the phone allows it. */
+export function openBrain(d: Data) {
+  const now = Date.now();
   try { localStorage.setItem(LAST, String(now)); } catch { /* ignore */ }
+  if (brainOpensPage()) {
+    const copied = copy(brainText(d, now));
+    const win = window.open(BRAIN_URL, '_blank');
+    if (!win) location.href = BRAIN_URL;
+    return copied;
+  }
+  const copied = copy(brainPrompt(d, now));
   // the Claude app answers claude:// links; if it doesn't open, fall back to Claude on the web
   const t0 = Date.now();
   setTimeout(() => { if (!document.hidden && Date.now() - t0 < 4000) window.open('https://claude.ai/new', '_blank'); }, 1600);

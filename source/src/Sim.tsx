@@ -13,7 +13,7 @@ import { setSfx, sfx } from './sim/sfx';
 import type { WorldLib } from './w3d/entry';
 import type { World3D, WorldEvent, PlaceId } from './w3d/world';
 import type { AvatarStage } from './w3d/stage';
-import { openBrain, ideaWaiting } from './sim/brain';
+import { openBrain, ideaWaiting, brainOpensPage } from './sim/brain';
 import type { CanvasTex } from './w3d/core';
 
 export type SimStore = Data & { commitSim: (x: SimSave) => void };
@@ -22,7 +22,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d8';
+const BUILD = '3d9';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
@@ -375,7 +375,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
     sfx.tap();
     const copied = openBrain(s);
     setIdea(false); setMenu(false);
-    showToast(copied ? tx('The brain and your data are copied. In Claude: paste and send.', 'המוח והנתונים שלך הועתקו. ב-Claude: הדבק ושלח.') : tx('Opening Claude…', 'פותח את Claude…'));
+    showToast(!copied ? tx('Opening the brain…', 'פותח את המוח…') : brainOpensPage() ? tx('Your data is copied. In the brain: Sync data → paste.', 'הנתונים הועתקו. במוח: "סנכרון נתונים" ← הדבק.') : tx('The brain and your data are copied. In Claude: paste and send.', 'המוח והנתונים שלך הועתקו. ב-Claude: הדבק ושלח.'));
   };
   const showToast = (text: string) => setToast({ text, key: Date.now() });
   useEffect(() => { if (!toast) return; const k = setTimeout(() => setToast(null), 2600); return () => clearTimeout(k); }, [toast]);
@@ -648,7 +648,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
               style={[roundBtn(), { position: 'absolute', top: 8, [isHe() ? 'left' : 'right']: 10, backgroundColor: zoomed ? C.white : C.sun }]}>
               <Text style={{ fontSize: 17 }}>{zoomed ? '🔭' : '🔍'}</Text>
             </Pressable>
-            <Pressable onPress={askBrain} accessibilityRole="button" accessibilityLabel={tx('Ask my brain', 'לשאול את המוח')}
+            <Pressable onPress={askBrain} accessibilityRole="button" accessibilityLabel={tx('My brain', 'המוח שלי')}
               style={[roundBtn(), { position: 'absolute', top: 60, [isHe() ? 'left' : 'right']: 10, backgroundColor: idea ? C.sun : C.white }]}>
               <Text style={{ fontSize: 17 }}>🧠</Text>
               {idea && <View style={{ position: 'absolute', top: -4, right: -4, width: 14, height: 14, borderRadius: 7, backgroundColor: C.coral, borderWidth: 2, borderColor: C.line }} />}
@@ -662,7 +662,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
                   ['👕', tx('Change clothes', 'להחליף בגדים'), (w: World3D) => { w.doAt('wardrobe', 'wardrobe'); setTimeout(() => onEdit('top'), 2600); }],
                   ['💃', tx('Dance', 'לרקוד'), (w: World3D) => w.dance()],
                   ['😴', tx('Sleep', 'לישון'), (w: World3D) => w.doAt('sleep', 'sleep')],
-                  ['🧠', tx('Ask my brain', 'לשאול את המוח'), () => askBrain()],
+                  ['🧠', tx('My brain', 'המוח שלי'), () => askBrain()],
                 ] as [string, string, (w: World3D) => void][]).map(([icon, label, fn]) => (
                   <Pressable key={label} onPress={() => act(fn)} accessibilityRole="button"
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: C.white, borderRadius: 999, borderWidth: 2.5, borderColor: C.line, paddingVertical: 8, paddingHorizontal: 12 }}>
