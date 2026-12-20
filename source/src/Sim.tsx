@@ -13,6 +13,7 @@ import { setSfx, sfx } from './sim/sfx';
 import type { WorldLib } from './w3d/entry';
 import type { World3D, WorldEvent, PlaceId } from './w3d/world';
 import type { AvatarStage } from './w3d/stage';
+import { openBrain, ideaWaiting } from './sim/brain';
 import type { CanvasTex } from './w3d/core';
 
 export type SimStore = Data & { commitSim: (x: SimSave) => void };
@@ -21,7 +22,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d6';
+const BUILD = '3d7';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
@@ -289,7 +290,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   const seen = useMemo(() => new Set(s.sim.seen), [s.sim.seen]);
   const workJob = s.jobs.find(j => !/\bbar\b|בר/i.test(j.name)) ?? s.jobs[0];
   const barJob = s.jobs.find(j => /\bbar\b|בר|bartend|ברמן/i.test(j.name));
-  const fx = useRef({ bubbles: [] as Bubble[], parts: [] as Part[], speech: null as null | { text: string; until: number }, lastBubble: 0, t0: performance.now() });
+  const fx = useRef({ bubbles: [] as Bubble[], parts: [] as Part[], speech: null as null | { text: string; until: number }, lastBubble: 0, t0: performance.now(), thought: null as null | { x: number; y: number } });
   const nowT = () => (performance.now() - fx.current.t0) / 1000;
 
   useEffect(() => { setSfx(s.settings.music); world.current?.setMuted(!s.settings.music); }, [s.settings.music]);
@@ -367,6 +368,15 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   useEffect(() => { enter(scene); setMenu(false); }, [scene]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const say = (text: string, secs = 3.2) => { fx.current.speech = { text, until: nowT() + secs }; };
+  // the brain: a Claude page that thinks with you. A thought bubble shows when the weekly ideas are likely waiting.
+  const [idea, setIdea] = useState(() => (WEB ? ideaWaiting(Date.now()) : false));
+  const brainRef = useRef(idea); brainRef.current = idea;
+  const askBrain = () => {
+    sfx.tap();
+    const copied = openBrain(s);
+    setIdea(false); setMenu(false);
+    showToast(copied ? tx('Your data is copied. In the brain: Sync data → paste.', 'הנתונים הועתקו. במוח: "סנכרון נתונים" ← הדבק.') : tx('Opening the brain…', 'פותח את המוח…'));
+  };
   const showToast = (text: string) => setToast({ text, key: Date.now() });
   useEffect(() => { if (!toast) return; const k = setTimeout(() => setToast(null), 2600); return () => clearTimeout(k); }, [toast]);
 
@@ -482,6 +492,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
           e.bubbles.push({ x: head.x, y: head.y - 10, born: t, kind: kinds[Math.floor(Math.random() * kinds.length)], popped: 0, vx: (Math.random() - 0.5) * 30 });
         }
         if (w.activity === 'sleep') drawZzz(c, head.x, head.y, t);
+        if (brainRef.current && w.activity !== 'sleep') { fx.current.thought = { x: head.x + 34, y: head.y - 46 }; drawThought(c, head.x + 34, head.y - 46, t); } else fx.current.thought = null;
         if (e.speech && e.speech.until > t) drawSpeech(c, e.speech.text, head.x, head.y - 8, size.w, 24, e.speech.until - t);
       }
       drawBubbles(c, e, t, 24);
@@ -502,6 +513,8 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
       const age = t - b.born, bx = b.x + b.vx * age * 0.4 + Math.sin(age * 3 + b.born) * 6, by = b.y - age * 46;
       if (Math.hypot(bx - x, by - y) < 24) { b.popped = t; sfx.pop(); burst(bx, by, 'spark', 10); return; }
     }
+    const th = fx.current.thought;
+    if (th && Math.hypot(th.x - x, th.y - y) < 34) { askBrain(); return; }
     w.tap(x, y);
   };
 
@@ -635,6 +648,11 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
               style={[roundBtn(), { position: 'absolute', top: 8, [isHe() ? 'left' : 'right']: 10, backgroundColor: zoomed ? C.white : C.sun }]}>
               <Text style={{ fontSize: 17 }}>{zoomed ? '🔭' : '🔍'}</Text>
             </Pressable>
+            <Pressable onPress={askBrain} accessibilityRole="button" accessibilityLabel={tx('Ask my brain', 'לשאול את המוח')}
+              style={[roundBtn(), { position: 'absolute', top: 60, [isHe() ? 'left' : 'right']: 10, backgroundColor: idea ? C.sun : C.white }]}>
+              <Text style={{ fontSize: 17 }}>🧠</Text>
+              {idea && <View style={{ position: 'absolute', top: -4, right: -4, width: 14, height: 14, borderRadius: 7, backgroundColor: C.coral, borderWidth: 2, borderColor: C.line }} />}
+            </Pressable>
             {menu && !absent && (
               <View style={{ position: 'absolute', left: 8, right: 8, bottom: 10, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
                 {([
@@ -644,6 +662,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
                   ['👕', tx('Change clothes', 'להחליף בגדים'), (w: World3D) => { w.doAt('wardrobe', 'wardrobe'); setTimeout(() => onEdit('top'), 2600); }],
                   ['💃', tx('Dance', 'לרקוד'), (w: World3D) => w.dance()],
                   ['😴', tx('Sleep', 'לישון'), (w: World3D) => w.doAt('sleep', 'sleep')],
+                  ['🧠', tx('Ask my brain', 'לשאול את המוח'), () => askBrain()],
                 ] as [string, string, (w: World3D) => void][]).map(([icon, label, fn]) => (
                   <Pressable key={label} onPress={() => act(fn)} accessibilityRole="button"
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: C.white, borderRadius: 999, borderWidth: 2.5, borderColor: C.line, paddingVertical: 8, paddingHorizontal: 12 }}>
@@ -846,6 +865,19 @@ function drawParts(c: CanvasRenderingContext2D, e: { parts: Part[] }, t: number,
     else { c.beginPath(); c.arc(p.x, p.y, p.size * 0.7, 0, 7); c.fill(); }
   }
   c.globalAlpha = 1;
+}
+function drawThought(c: CanvasRenderingContext2D, x: number, y: number, t: number) {
+  const bob = Math.sin(t * 2.2) * 3;
+  c.save();
+  c.fillStyle = '#FFFFFF'; c.strokeStyle = '#2B1B6E'; c.lineWidth = 3;
+  for (const [dx, dy, r] of [[-22, 30, 4], [-14, 20, 6]] as const) { c.beginPath(); c.arc(x + dx, y + dy + bob * 0.5, r, 0, 7); c.fill(); c.stroke(); }
+  c.beginPath();
+  for (const [dx, dy, r] of [[-12, 2, 13], [0, -6, 15], [13, 1, 13], [2, 9, 13]] as const) c.moveTo(x + dx + r, y + dy + bob), c.arc(x + dx, y + dy + bob, r, 0, 7);
+  c.fill(); c.stroke();
+  for (const [dx, dy, r] of [[-12, 2, 11.5], [0, -6, 13.5], [13, 1, 11.5], [2, 9, 11.5]] as const) { c.beginPath(); c.arc(x + dx, y + dy + bob, r, 0, 7); c.fill(); }
+  c.font = '20px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText('💡', x + 1, y + bob);
+  c.restore();
 }
 function drawZzz(c: CanvasRenderingContext2D, x: number, y: number, t: number) {
   c.fillStyle = '#FFFFFF'; c.strokeStyle = '#2B1B6E'; c.lineWidth = 3; c.font = '900 22px Rubik_900Black, Rubik, sans-serif'; c.textAlign = 'center';
