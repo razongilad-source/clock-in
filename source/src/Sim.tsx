@@ -21,7 +21,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d3';
+const BUILD = '3d4';
 const ASSETS = { kit: `kit.glb?v=${BUILD}`, people: `people.glb?v=${BUILD}` };
 let libP: Promise<WorldLib> | null = null;
 let libTry = 0;
@@ -290,7 +290,8 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
 
   // create the 3D world; if the full-quality world fails, rebuild it on a fresh canvas in a lighter mode
   // quality steps: 0 full, 1 light, 2 safe. A phone that needed a lighter step starts there next time.
-  const tierRef = useRef((() => { try { return Math.min(2, Number(localStorage.getItem('world.tier') || 0)); } catch { return 0; } })());
+  const tierRef = useRef((() => { try { return Math.min(2, Number(localStorage.getItem('world.q') || 0)); } catch { return 0; } })());
+  const [stuck, setStuck] = useState<'' | 'gpu' | 'reset'>('');
   const tries = useRef<string[]>([]);
   useEffect(() => {
     if (!WEB || !glRef.current || !size.w) return;
@@ -319,8 +320,9 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
       try { localStorage.setItem('world.err', msg); } catch { /* ignore */ }
       if (made) made.dispose();
       world.current = null;
+      if (/gpu-stuck/.test(msg)) { tries.current = []; setWhy(`v${BUILD} · ${msg.slice(0, 120)}`); setStuck('gpu'); setLoad('error'); return; }
       tries.current.push(`${tier}: ${msg.slice(0, 140)}`);
-      if (tier < 2) { tierRef.current = tier + 1; try { localStorage.setItem('world.tier', String(tier + 1)); } catch { /* ignore */ } setGen(g => g + 1); return; }
+      if (tier < 2) { tierRef.current = tier + 1; try { localStorage.setItem('world.q', String(tier + 1)); } catch { /* ignore */ } setGen(g => g + 1); return; }
       setWhy(`v${BUILD} · ${navigator.userAgent.match(/OS [\d_]+/)?.[0] ?? ''}\n${tries.current.join('\n')}`);
       tries.current = [];
       setLoad('error');
@@ -370,7 +372,13 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   function onWorldEvent(ev: WorldEvent) {
     const w = world.current; if (!w) return;
     if (ev.type === 'error') { setWhy(`v${BUILD} · ${ev.message.slice(0, 160)}`); setLoad('error'); try { localStorage.setItem('world.err', ev.message); } catch { /* ignore */ } return; }
-    if (ev.type === 'lost') { setWhy(tx('The phone paused the 3D view to save memory.', 'הטלפון השהה את התצוגה כדי לחסוך בזיכרון.')); setLoad('error'); return; }
+    if (ev.type === 'lost') {
+      // the phone dropped the graphics: next time start one step lighter so it doesn't happen again
+      const next = Math.min(2, tierRef.current + 1);
+      tierRef.current = next;
+      try { localStorage.setItem('world.q', String(next)); } catch { /* ignore */ }
+      setWhy(`v${BUILD} · lost at step ${next - 1}`); setStuck('reset'); setLoad('error'); return;
+    }
     if (ev.type === 'restored') { setLoad('ready'); return; }
     if (ev.type === 'engine') { setEngine(ev.state); if (ev.state === 'running') showToast(tx('Vroom! Black Ford Focus Sport, 2012, 1.6 🏁', 'ברררום! פורד פוקוס ספורט שחורה, 2012, 1.6 🏁')); return; }
     if (ev.type === 'floor') { sfx.step(); setMenu(false); return; }
@@ -554,12 +562,22 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
               <View pointerEvents={load === 'error' ? 'auto' : 'none'} style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: load === 'error' ? (isDark() ? '#120d33' : '#EDE7FF') : 'transparent' } as object}>
                 <Text style={{ fontSize: 40 }}>{load === 'error' ? '🛠️' : '🏗️'}</Text>
                 <Text style={{ fontFamily: F.black, fontSize: 16, color: C.ink, textAlign: 'center', marginTop: 8 }}>
-                  {load === 'error' ? tx("The world didn't open this time.", 'העולם לא נפתח הפעם.') : tx('Building your world…', 'בונה את העולם שלך…')}
+                  {load !== 'error' ? tx('Building your world…', 'בונה את העולם שלך…')
+                    : stuck === 'gpu' ? tx("The iPhone's 3D graphics are stuck.", 'הגרפיקה התלת-ממדית של האייפון נתקעה.')
+                    : stuck === 'reset' ? tx('The phone reset its graphics.', 'הטלפון איפס את הגרפיקה.')
+                    : tx("The world didn't open this time.", 'העולם לא נפתח הפעם.')}
                 </Text>
+                {load === 'error' && stuck !== '' && (
+                  <Text style={{ fontFamily: F.medium, fontSize: 14, color: C.ink, textAlign: 'center', marginTop: 6, lineHeight: 20, maxWidth: 320 }}>
+                    {stuck === 'gpu'
+                      ? tx('After a graphics crash, iOS blocks 3D until the phone restarts. Turn your iPhone off and on, then open the world again.', 'אחרי קריסה של הגרפיקה, iOS חוסם תלת-ממד עד שמפעילים את הטלפון מחדש. כבה והדלק את האייפון, ואז פתח שוב את העולם.')
+                      : tx('Tap Try again. From now on the world opens in a lighter mode on this phone.', 'לחץ "נסה שוב". מעכשיו העולם ייפתח בטלפון הזה במצב קל יותר.')}
+                  </Text>
+                )}
                 {load === 'error' && (
                   <>
-                    <Text selectable style={{ fontFamily: F.medium, fontSize: 12, color: C.soft, textAlign: 'center', marginTop: 6 }}>{why}</Text>
-                    <Pressable onPress={() => { sfx.tap(); world.current?.dispose(); world.current = null; setWhy(''); tierRef.current = 0; try { localStorage.removeItem('world.tier'); } catch { /* ignore */ } setGen(g => g + 1); }} accessibilityRole="button"
+                    <Text selectable style={{ fontFamily: F.medium, fontSize: 11, color: C.soft, textAlign: 'center', marginTop: 8, maxWidth: 320, wordBreak: 'break-word', overflowWrap: 'anywhere' } as object}>{why}</Text>
+                    <Pressable onPress={() => { sfx.tap(); world.current?.dispose(); world.current = null; setWhy(''); setStuck(''); if (stuck !== 'reset') { tierRef.current = 0; try { localStorage.removeItem('world.q'); } catch { /* ignore */ } } setGen(g => g + 1); }} accessibilityRole="button"
                       style={{ marginTop: 12, backgroundColor: C.mint, borderRadius: 999, paddingVertical: 9, paddingHorizontal: 18, borderWidth: 2.5, borderColor: C.line }}>
                       <Text style={{ fontFamily: F.black, fontSize: 15, color: C.onBright }}>{tx('Try again', 'נסה שוב')}</Text>
                     </Pressable>

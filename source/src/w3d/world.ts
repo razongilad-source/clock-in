@@ -33,6 +33,8 @@ export function preload(kitUrl: string, peopleUrl: string) {
   return Promise.all([cache.kit, cache.people]);
 }
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+// iPhones share a small graphics memory budget with the whole system, so full quality renders at 1.5x there instead of 2x
+const FULL_DPR = () => Math.min(IOS ? 1.5 : 2, window.devicePixelRatio || 1);
 
 // ---------- navigation on a 20 cm grid ----------
 const CELL = 0.2;
@@ -192,7 +194,7 @@ export class World3D {
     if (!low && this.ao) c.addPass(this.ao);
     else c.addPass(new RenderPass(this.scene, this.camera));
     c.addPass(new OutputPass());
-    this.renderer.setPixelRatio(low ? 1.25 : Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(low ? 1.25 : FULL_DPR());
     this.resize(this.w, this.h);
   }
   fps = 60;
@@ -208,12 +210,15 @@ export class World3D {
       // with post-processing the canvas only shows the finished picture, so it needs no multisample buffer of its own (saves phone memory)
       this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !!opts.safe, powerPreference: 'high-performance' });
     } catch (e) {
-      throw new Error('webgl: ' + ((e as Error)?.message || e));
+      // iOS can hand out a graphics context that is already dead after its GPU process crashed; only a restart clears it
+      let dead = true;
+      try { const g = canvas.getContext('webgl2'); dead = !g || g.isContextLost(); } catch { /* treat as dead */ }
+      throw new Error((dead ? 'gpu-stuck ' : '') + 'webgl: ' + ((e as Error)?.message || e));
     }
     canvas.addEventListener('webglcontextlost', (ev) => { ev.preventDefault(); this.stop(); if (!this.disposed) this.onEvent?.({ type: 'lost' }); });
     canvas.addEventListener('webglcontextrestored', () => { if (this.disposed) return; this.onEvent?.({ type: 'restored' }); this.start(); });
     this.lowQ = !!opts.low || !!opts.safe;
-    this.renderer.setPixelRatio(opts.safe ? 1 : opts.low ? 1.25 : Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(opts.safe ? 1 : opts.low ? 1.25 : FULL_DPR());
     this.renderer.shadowMap.enabled = !opts.safe;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
