@@ -37,6 +37,7 @@ import { scheduleMorning } from './src/notify';
 import { quoteOfDay } from './src/quotes';
 import { TimeWheel, restyleWheel } from './src/Wheel';
 import { Dial, Toast, restyleDial } from './src/Dial';
+import { setMusic } from './src/music';
 
 type Tab = 'clock' | 'month' | 'me' | 'settings';
 const TABS: Tab[] = ['clock', 'month', 'me', 'settings'];
@@ -154,6 +155,9 @@ function Root() {
     reload: async () => { setData(await loadAll()); },
   }, [data]);
 
+  const musicOn = !!store?.settings.music;
+  React.useEffect(() => { if (!NATIVE && store) setMusic(musicOn); }, [musicOn, !!store]);
+
   // Tell the loading clock on the web page that the first screen has drawn, so it can fade out.
   const ready = !!store;
   React.useEffect(() => {
@@ -223,6 +227,19 @@ function HideBtn({ s, style }: { s: Store; style?: object }) {
         {on && <View style={styles.hideSlash} />}
       </View>
       <Text style={[styles.hideTxt, on && { color: C.sun }]}>{on ? tx('Show', 'הצג') : tx('Hide', 'הסתר')}</Text>
+    </Pressable>
+  );
+}
+
+// Background music on or off. Saved, so it stays the way you left it.
+function MusicBtn({ s }: { s: Store }) {
+  const on = s.settings.music;
+  return (
+    <Pressable onPress={() => { tap(); s.commitSettings({ ...s.settings, music: !on }); }} hitSlop={8}
+      accessibilityRole="switch" accessibilityState={{ checked: on }} accessibilityLabel={tx('Background music', 'מוזיקת רקע')}
+      style={[styles.musicBtn, on && { backgroundColor: C.mint }]}>
+      <Text style={[styles.musicNote, !on && { opacity: 0.45 }]}>♪</Text>
+      {!on && <View style={styles.musicSlash} />}
     </Pressable>
   );
 }
@@ -461,7 +478,10 @@ function ClockScreen({ s, now, goSettings }: { s: Store; now: number; goSettings
       <View style={styles.helloRow}>
         <Text style={[styles.hello, { flex: 1 }]} accessibilityRole="header">{greeting(s.settings.name)}</Text>
         <View style={styles.topBtns}>
-          <HideBtn s={s} />
+          <View style={styles.btnPair}>
+            <MusicBtn s={s} />
+            <HideBtn s={s} />
+          </View>
           <LangBtn s={s} />
         </View>
       </View>
@@ -2383,6 +2403,10 @@ function makeStyles() {
     borderWidth: 2.5, borderColor: C.line, backgroundColor: C.white,
   },
   hideTxt: { fontFamily: F.black, fontSize: 14, color: C.ink },
+  btnPair: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  musicBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 2.5, borderColor: C.line, backgroundColor: C.white, alignItems: 'center', justifyContent: 'center' },
+  musicNote: { fontFamily: F.black, fontSize: 19, color: C.ink, marginTop: -2 },
+  musicSlash: { position: 'absolute', width: 26, height: 2.5, borderRadius: 2, backgroundColor: C.coral, transform: [{ rotate: '-40deg' }] },
   hideEye: { width: 18, height: 12, borderRadius: 9, borderWidth: 2, borderColor: C.ink, alignItems: 'center', justifyContent: 'center' },
   hidePupil: { width: 5, height: 5, borderRadius: 3, backgroundColor: C.ink },
   hideSlash: { position: 'absolute', width: 22, height: 2, backgroundColor: C.sun, transform: [{ rotate: '-35deg' }] },

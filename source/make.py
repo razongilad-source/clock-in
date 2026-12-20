@@ -91,7 +91,21 @@ tail = '''</script>
 // the clock grows and fades, and the app fades in underneath on the same color.
 (function(){
   var t0=Date.now(),done=false,sp=document.getElementById('splash');
-  function hide(){ if(done)return; done=true; document.documentElement.classList.add('ready'); sp.classList.add('out');
+  // A short shower of dollar bills as the app appears.
+  function bills(){
+    if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    var box=document.createElement('div'); box.style.cssText='position:fixed;inset:0;z-index:100;pointer-events:none;overflow:hidden';
+    var W=innerWidth,H=innerHeight,svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" width="84" height="42"><rect x="2" y="2" width="116" height="56" rx="7" fill="#3CC47C" stroke="#1D6B43" stroke-width="4"/><rect x="11" y="10" width="98" height="40" rx="4" fill="none" stroke="#C9F5DD" stroke-width="2.5" stroke-dasharray="5 4"/><circle cx="60" cy="30" r="15" fill="#C9F5DD" stroke="#1D6B43" stroke-width="3"/><text x="60" y="38" text-anchor="middle" font-family="Arial Black,Arial,sans-serif" font-weight="900" font-size="22" fill="#1D6B43">$</text><circle cx="20" cy="30" r="4" fill="#1D6B43"/><circle cx="100" cy="30" r="4" fill="#1D6B43"/></svg>';
+    for(var i=0;i<16;i++){
+      var b=document.createElement('div'); b.innerHTML=svg; b.style.cssText='position:absolute;left:0;top:0;will-change:transform;filter:drop-shadow(0 4px 0 rgba(43,27,110,.35))';
+      var x0=Math.random()*(W-60)-10,drift=(Math.random()-.5)*120,r0=Math.random()*360-180,spin=(Math.random()<.5?-1:1)*(160+Math.random()*260),sc=.75+Math.random()*.5,sway=24+Math.random()*30;
+      var k=[];for(var j=0;j<=6;j++){var p=j/6;k.push({offset:p,transform:'translate('+(x0+drift*p+Math.sin(p*Math.PI*2+i)*sway)+'px,'+(-70+(H+140)*p)+'px) rotate('+(r0+spin*p)+'deg) rotateX('+(Math.sin(p*Math.PI*3+i)*55)+'deg) scale('+sc+')'});}
+      b.animate(k,{duration:1050+Math.random()*450,delay:Math.random()*380,easing:'cubic-bezier(.35,.05,.6,1)',fill:'both'});
+      box.appendChild(b);
+    }
+    document.body.appendChild(box); setTimeout(function(){ box.remove(); },2400);
+  }
+  function hide(){ if(done)return; done=true; document.documentElement.classList.add('ready'); sp.classList.add('out'); bills();
     setTimeout(function(){ if(sp.parentNode)sp.parentNode.removeChild(sp); },900); }
   window.__clockReady=function(){ setTimeout(hide, Math.max(0, 1000-(Date.now()-t0))); };
   setTimeout(hide, 12000);
