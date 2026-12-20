@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Look, cleanLook } from './sim/look';
 
 export type Job = {
   id: string; name: string; rate: number; breakMin: number; color: string;
@@ -73,9 +74,11 @@ export type DayMap = Record<string, number>;
 // the goal that was checked, and whether that goal was reached.
 export type Milestone = { k: number; goal: number; goalDone: boolean };
 export type Milestones = Record<string, Milestone>;
-export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap; milestones: Milestones; off: OffMap; payslips: Payslips; deals: Deal[]; profile: Profile };
+export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap; milestones: Milestones; off: OffMap; payslips: Payslips; deals: Deal[]; profile: Profile; sim: SimSave };
+// The world in the Me tab: the avatar's look and which room upgrades were already celebrated.
+export type SimSave = { look: Look | null; seen: string[] };
 
-export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1', milestones: 'milestones.v1', off: 'off.v1', payslips: 'payslips.v1', deals: 'deals.v1', profile: 'profile.v1' };
+export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1', milestones: 'milestones.v1', off: 'off.v1', payslips: 'payslips.v1', deals: 'deals.v1', profile: 'profile.v1', sim: 'sim.v1' };
 
 export const JOB_COLORS = ['#19D3A2', '#FF5C5C', '#4DA3FF', '#FF7AC6', '#FFC933'];
 
@@ -113,6 +116,8 @@ export async function loadAll(): Promise<Data> {
   const payslips = await read<Payslips>(KEYS.payslips, {});
   const deals = await read<Deal[]>(KEYS.deals, []);
   const profile: Profile = { ...defaultProfile, ...(await read<Partial<Profile>>(KEYS.profile, {})) };
+  const rawSim = await read<Partial<SimSave>>(KEYS.sim, {});
+  const sim: SimSave = { look: cleanLook(rawSim.look), seen: Array.isArray(rawSim.seen) ? rawSim.seen.filter(x => typeof x === 'string') : [] };
 
   // v1 kept one hourly rate in settings: it becomes the first job.
   if (!jobs.length) {
@@ -129,7 +134,7 @@ export async function loadAll(): Promise<Data> {
   const { rate: _drop, ...rest } = rawSettings;
   const settings: Settings = { ...defaultSettings, ...(rest as Partial<Settings>) };
   if (!jobs.find(j => j.id === settings.activeJobId)) settings.activeJobId = jobs[0].id;
-  return { shifts, jobs, settings, breaks, tips, milestones, off, payslips, deals, profile };
+  return { shifts, jobs, settings, breaks, tips, milestones, off, payslips, deals, profile, sim };
 }
 
 export const saveShifts = (s: Shift[]) => AsyncStorage.setItem(KEYS.shifts, JSON.stringify(s));
@@ -142,3 +147,4 @@ export const savePayslips = (p: Payslips) => AsyncStorage.setItem(KEYS.payslips,
 export const saveDeals = (d: Deal[]) => AsyncStorage.setItem(KEYS.deals, JSON.stringify(d));
 export const saveMilestones = (m: Milestones) => AsyncStorage.setItem(KEYS.milestones, JSON.stringify(m));
 export const saveProfile = (p: Profile) => AsyncStorage.setItem(KEYS.profile, JSON.stringify(p));
+export const saveSim = (x: SimSave) => AsyncStorage.setItem(KEYS.sim, JSON.stringify(x));

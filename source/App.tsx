@@ -11,8 +11,8 @@ import {
 import { FrankRuhlLibre_500Medium } from '@expo-google-fonts/frank-ruhl-libre';
 import { C, F, applyScheme, isDark } from './src/theme';
 import {
-  Account, Data, DayMap, Deal, Expense, Holding, Job, JOB_COLORS, Milestone, OffKind, OffMap, Payslips, Profile, Settings, Shift, loadAll, newJob, saveBreaks, saveDeals, saveJobs,
-  saveMilestones, saveOff, savePayslips, saveProfile, saveSettings, saveShifts, saveTips,
+  Account, Data, DayMap, Deal, Expense, Holding, Job, JOB_COLORS, Milestone, OffKind, OffMap, Payslips, Profile, Settings, SimSave, Shift, loadAll, newJob, saveBreaks, saveDeals, saveJobs,
+  saveMilestones, saveOff, savePayslips, saveProfile, saveSettings, saveSim, saveShifts, saveTips,
 } from './src/store';
 import { ACCTS, CATS, KINDS, acctOf, ageOf, daysSince, kindOf, overview, thisYm } from './src/profile';
 import { Celebrate, Celebration, restyleCelebrate } from './src/Celebrate';
@@ -38,6 +38,7 @@ import { quoteOfDay } from './src/quotes';
 import { TimeWheel, restyleWheel } from './src/Wheel';
 import { Dial, Toast, restyleDial } from './src/Dial';
 import { setMusic } from './src/music';
+import { SimCard } from './src/Sim';
 import { Cur, asTyped, currency, inDollars, rateInfo, refreshRate, setCurrency, toILS } from './src/fx';
 
 type Tab = 'clock' | 'month' | 'me' | 'settings';
@@ -62,6 +63,7 @@ type Store = Data & {
   commitPayslips: (p: Payslips) => void;
   commitDeals: (d: Deal[]) => void;
   commitProfile: (p: Profile) => void;
+  commitSim: (x: SimSave) => void;
   reload: () => Promise<void>;
 };
 
@@ -153,6 +155,7 @@ function Root() {
     commitPayslips: p => { setData(d => d && { ...d, payslips: p }); savePayslips(p); },
     commitDeals: l => { setData(d => d && { ...d, deals: l }); saveDeals(l); },
     commitProfile: p => { setData(d => d && { ...d, profile: p }); saveProfile(p); },
+    commitSim: x => { setData(d => d && { ...d, sim: x }); saveSim(x); },
     reload: async () => { setData(await loadAll()); },
   }, [data]);
 
@@ -1772,6 +1775,9 @@ function MeScreen({ s, now }: { s: Store; now: number }) {
         <Text style={styles.monthTitle} accessibilityRole="header">{s.settings.name || tx('Me', 'אני')}</Text>
         <View style={styles.btnPair}><CurrencyBtn s={s} /><HideBtn s={s} /></View>
       </View>
+
+      {/* The world: an avatar and a room that grow with real progress */}
+      <SimCard s={s} now={now} />
 
       {/* Who you are: feeds the age line and the tax credit points */}
       <View style={[styles.jobCard, styles.lift, { marginTop: 4 }]}>
