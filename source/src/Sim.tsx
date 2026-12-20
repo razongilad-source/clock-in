@@ -5,61 +5,63 @@ import { C, F, isDark } from './theme';
 import { Data, SimSave } from './store';
 import { tx, isHe } from './i18n';
 import { money } from './time';
-import { AvatarOpts, Mood, Pose, drawAvatar } from './sim/avatar';
 import {
-  BEARDS, GLASSES, HAIRS, HAIR_COLORS, HATS, Look, PANTS, SHOES, SKIN, TOPS, TOP_COLORS, defaultLook, randomLook,
+  BEARDS, BODIES, BOTTOMS, BOTTOM_COLORS, CLOTH, HAIRS, HAIR_COLORS, Look, NAMES, SHOE_COLORS, SKIN, SOLE_COLORS, TOPS, defaultLook, randomLook,
 } from './sim/look';
-import { K, P, RX, RY, V, WH, toFloor } from './sim/iso';
-import { BLOCKS, DRAW, Puff, SPOTS, SceneId, Spot, nightness } from './sim/scenes';
-import { Stats, UNLOCKS, levelFor, lines, qualifies, simStats } from './sim/progress';
-import { engineOff, engineOn, setSfx, sfx } from './sim/sfx';
+import { SceneId, Stats, UNLOCKS, levelFor, lines, qualifies, simStats } from './sim/progress';
+import { setSfx, sfx } from './sim/sfx';
+import type { WorldLib } from './w3d/entry';
+import type { World3D, WorldEvent, PlaceId } from './w3d/world';
+import type { AvatarStage } from './w3d/stage';
+import type { CanvasTex } from './w3d/core';
 
 export type SimStore = Data & { commitSim: (x: SimSave) => void };
 const WEB = Platform.OS === 'web';
 
-/* ------------------------------------------------------------------ a canvas with the avatar */
+/* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
-export function AvatarCanvas({ look, w, h, pose = 'stand', animate = false, bust = false, back = false, mood }: {
-  look: Look; w: number; h: number; pose?: Pose; animate?: boolean; bust?: boolean; back?: boolean; mood?: Mood;
-}) {
-  const ref = useRef<HTMLCanvasElement | null>(null);
-  const key = JSON.stringify(look);
-  useEffect(() => {
-    const cv = ref.current; if (!cv) return;
-    const dpr = Math.min(3, window.devicePixelRatio || 1); cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-    const c = cv.getContext('2d'); if (!c) return;
-    let raf = 0; const t0 = performance.now();
-    const draw = () => {
-      const t = animate ? (performance.now() - t0) / 1000 : 0.7;
-      c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
-      if (bust) drawAvatar(c, look, { x: w / 2, y: h * 1.55, s: h / 38, pose: 'stand', t, shadow: false, line: '#24165E' });
-      else drawAvatar(c, look, { x: w / 2, y: h - 8, s: (h - 16) / 76, pose, t, back, mood, line: '#24165E' });
-      if (animate) raf = requestAnimationFrame(draw);
-    };
-    draw();
-    return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, w, h, pose, animate, bust, back, mood]);
-  if (!WEB) return <View style={{ width: w, height: h }} />;
-  return <View style={{ width: w, height: h }}><canvas ref={ref} style={{ width: w, height: h, display: 'block' }} /></View>;
+declare global { interface Window { ClockWorld?: WorldLib } }
+const BUILD = '3d1';
+const ASSETS = { kit: `kit.glb?v=${BUILD}`, people: `people.glb?v=${BUILD}` };
+let libP: Promise<WorldLib> | null = null;
+function worldLib(): Promise<WorldLib> {
+  if (window.ClockWorld) return Promise.resolve(window.ClockWorld);
+  libP ||= new Promise<WorldLib>((res, rej) => {
+    const s = document.createElement('script');
+    s.src = `world.js?v=${BUILD}`;
+    s.async = true;
+    s.onload = () => (window.ClockWorld ? res(window.ClockWorld) : rej(new Error('world')));
+    s.onerror = () => { libP = null; rej(new Error('world')); };
+    document.head.appendChild(s);
+  });
+  return libP;
 }
+
+const PKEY = 'sim.portrait.v3';
+const readPortrait = () => { try { return localStorage.getItem(PKEY); } catch { return null; } };
+const savePortrait = (u: string) => { try { localStorage.setItem(PKEY, u); } catch { /* storage full or blocked */ } };
 
 /* ------------------------------------------------------------------ the card at the top of Me */
 
 export function SimCard({ s, now }: { s: SimStore; now: number }) {
   const [open, setOpen] = useState<null | 'world' | 'create'>(null);
+  const [startCat, setStartCat] = useState<CatId>('body');
+  const [portrait, setPortrait] = useState<string | null>(() => (WEB ? readPortrait() : null));
   const look = s.sim.look;
   const st = useMemo(() => simStats(s, now), [s, Math.floor(now / 30000)]); // eslint-disable-line react-hooks/exhaustive-deps
   const unlocked = UNLOCKS.filter(u => s.sim.seen.includes(u.id) || qualifies(u, st)).length;
+  // warm the 3D library in the background once the card is on screen
+  useEffect(() => { if (WEB && look) { const k = setTimeout(() => { worldLib().catch(() => {}); }, 2500); return () => clearTimeout(k); } }, [look]);
   return (
     <>
       <Pressable onPress={() => setOpen(look ? 'world' : 'create')} accessibilityRole="button"
         accessibilityLabel={look ? tx('Enter your world', 'כניסה לעולם שלך') : tx('Create your character', 'צור את הדמות שלך')}
         style={({ pressed }) => [{ backgroundColor: C.deep, borderRadius: 28, marginTop: 6, overflow: 'hidden', flexDirection: 'row', alignItems: 'stretch',
           borderWidth: 3, borderColor: C.line, shadowColor: C.line, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 1, shadowRadius: 0 }, pressed && { transform: [{ translateY: 3 }] }]}>
-        <View style={{ width: 112, alignItems: 'center', justifyContent: 'flex-end', backgroundColor: C.sun, borderRightWidth: isHe() ? 0 : 3, borderLeftWidth: isHe() ? 3 : 0, borderColor: C.line }}>
-          <View style={{ position: 'absolute', bottom: 10, width: 84, height: 22, borderRadius: 50, backgroundColor: 'rgba(43,27,110,0.18)' }} />
-          {look ? <View style={{ zIndex: 2 }}><AvatarCanvas look={look} w={100} h={128} pose="wave" animate /></View> : <Text style={{ fontSize: 58, marginBottom: 24 }}>🧑‍🔧</Text>}
+        <View style={{ width: 112, alignItems: 'center', justifyContent: 'flex-end', backgroundColor: C.sun, borderRightWidth: isHe() ? 0 : 3, borderLeftWidth: isHe() ? 3 : 0, borderColor: C.line, overflow: 'hidden' }}>
+          {look && portrait && WEB
+            ? <img src={portrait} alt="" style={{ width: 112, height: 134, objectFit: 'cover', display: 'block' }} />
+            : <Text style={{ fontSize: 58, marginBottom: 24 }}>🧑‍🔧</Text>}
         </View>
         <View style={{ flex: 1, padding: 14, justifyContent: 'center' }}>
           <Text style={{ fontFamily: F.bold, fontSize: 13, color: C.onDeep }}>{tx('Your world', 'העולם שלך')}</Text>
@@ -81,104 +83,134 @@ export function SimCard({ s, now }: { s: SimStore; now: number }) {
           ) : (
             <>
               <Text style={{ fontFamily: F.black, fontSize: 21, color: C.pure, marginTop: 2 }}>{tx('Build your character', 'בנה את הדמות שלך')}</Text>
-              <Text style={{ fontFamily: F.medium, fontSize: 13, color: C.onDeep, marginTop: 4, lineHeight: 18 }}>{tx('A little world that grows with your real hours, savings and investments.', 'עולם קטן שגדל עם השעות, החיסכון וההשקעות האמיתיים שלך.')}</Text>
+              <Text style={{ fontFamily: F.medium, fontSize: 13, color: C.onDeep, marginTop: 4, lineHeight: 18 }}>{tx('A 3D world that grows with your real hours, savings and investments.', 'עולם תלת-ממדי שגדל עם השעות, החיסכון וההשקעות האמיתיים שלך.')}</Text>
             </>
           )}
         </View>
       </Pressable>
       {open === 'create' && (
-        <Creator initial={look} name={s.settings.name} onClose={() => setOpen(null)}
-          onSave={l => { s.commitSim({ ...s.sim, look: l }); setOpen('world'); }} />
+        <Creator initial={look} name={s.settings.name} startCat={startCat} onClose={() => setOpen(look ? 'world' : null)}
+          onSave={(l, pic) => { s.commitSim({ ...s.sim, look: l }); if (pic) { savePortrait(pic); setPortrait(pic); } setOpen('world'); }} />
       )}
-      {open === 'world' && look && <World s={s} look={look} onClose={() => setOpen(null)} onEdit={() => setOpen('create')} />}
+      {open === 'world' && look && <World s={s} look={look} onClose={() => { setOpen(null); setPortrait(readPortrait()); }} onEdit={(cat) => { setStartCat(cat); setOpen('create'); }} />}
     </>
   );
 }
 
 /* ------------------------------------------------------------------ character creator */
 
-type Cat = { key: keyof Look; en: string; he: string; colors?: string[]; styles?: string[]; names?: Record<string, [string, string]> };
-const CATS: Cat[] = [
-  { key: 'skin', en: 'Skin', he: 'עור', colors: SKIN },
-  { key: 'hair', en: 'Hair', he: 'שיער', styles: HAIRS },
-  { key: 'hairColor', en: 'Hair color', he: 'צבע שיער', colors: HAIR_COLORS },
-  { key: 'beard', en: 'Beard', he: 'זקן', styles: BEARDS },
-  { key: 'glasses', en: 'Glasses', he: 'משקפיים', styles: GLASSES },
-  { key: 'hat', en: 'Hat', he: 'כובע', styles: HATS },
-  { key: 'hatColor', en: 'Hat color', he: 'צבע כובע', colors: TOP_COLORS },
-  { key: 'top', en: 'Top', he: 'חולצה', styles: TOPS },
-  { key: 'topColor', en: 'Top color', he: 'צבע חולצה', colors: TOP_COLORS },
-  { key: 'pants', en: 'Pants', he: 'מכנסיים', colors: PANTS },
-  { key: 'shoes', en: 'Shoes', he: 'נעליים', colors: SHOES },
+type CatId = 'body' | 'hair' | 'beard' | 'top' | 'bottom' | 'shoes';
+const CAT_LIST: { id: CatId; en: string; he: string; icon: string }[] = [
+  { id: 'body', en: 'Body & skin', he: 'גוף ועור', icon: '🧍' },
+  { id: 'hair', en: 'Hair', he: 'שיער', icon: '💇' },
+  { id: 'beard', en: 'Beard', he: 'זקן', icon: '🧔' },
+  { id: 'top', en: 'Top', he: 'חולצה', icon: '👕' },
+  { id: 'bottom', en: 'Pants', he: 'מכנסיים', icon: '👖' },
+  { id: 'shoes', en: 'Sneakers', he: 'סניקרס', icon: '👟' },
 ];
+const nm = (k: string) => { const n = NAMES[k]; return n ? tx(n[0], n[1]) : k; };
 
-function Creator({ initial, name, onSave, onClose }: { initial: Look | null; name: string; onSave: (l: Look) => void; onClose: () => void }) {
+function Creator({ initial, name, startCat, onSave, onClose }: { initial: Look | null; name: string; startCat: CatId; onSave: (l: Look, portrait: string | null) => void; onClose: () => void }) {
   const [look, setLook] = useState<Look>(initial ?? defaultLook);
-  const [cat, setCat] = useState<Cat>(CATS[0]);
-  const [pose, setPose] = useState<Pose>('wave');
-  const [back, setBack] = useState(false);
+  const [cat, setCat] = useState<CatId>(startCat);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const { width, height } = useWindowDimensions();
   const ins = useSafeAreaInsets();
-  const pw = Math.min(width, 440);
-  const set = (k: keyof Look, val: string | number) => { setLook(l => ({ ...l, [k]: val } as Look)); sfx.tap(); setPose('cheer'); setTimeout(() => setPose('stand'), 900); };
-  const cats = CATS.filter(c => c.key !== 'hatColor' || look.hat !== 'none');
-  const previewH = Math.min(300, height * 0.36);
+  const pw = Math.min(width, 460);
+  const previewH = Math.round(Math.min(360, height * 0.42));
+  const canvas = useRef<HTMLCanvasElement | null>(null);
+  const stage = useRef<AvatarStage | null>(null);
+  const set = <K extends keyof Look>(k: K, v: Look[K]) => { setLook(l => ({ ...l, [k]: v })); sfx.tap(); };
+
+  useEffect(() => {
+    if (!WEB) return;
+    let dead = false;
+    worldLib().then(async lib => {
+      const [, people] = await lib.preload(ASSETS.kit, ASSETS.people);
+      if (dead || !canvas.current) return;
+      const st = new lib.AvatarStage(canvas.current, people, look);
+      st.resize(pw, previewH);
+      st.start();
+      stage.current = st;
+      setState('ready');
+    }).catch(() => !dead && setState('error'));
+    return () => { dead = true; stage.current?.dispose(); stage.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => { stage.current?.resize(pw, previewH); }, [pw, previewH]);
+  useEffect(() => { const k = setTimeout(() => stage.current?.setLook(look), 30); return () => clearTimeout(k); }, [look]);
+
+  const swatches = (key: keyof Look, list: string[]) => (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center', marginTop: 10 }}>
+      {list.map(col => {
+        const on = look[key] === col;
+        return (
+          <Pressable key={col} onPress={() => set(key, col as never)} accessibilityRole="radio" accessibilityState={{ selected: on }} accessibilityLabel={col}
+            style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: col, borderWidth: on ? 5 : 3, borderColor: on ? C.sun : C.line, transform: [{ scale: on ? 1.08 : 1 }] }} />
+        );
+      })}
+    </View>
+  );
+  const chips = <T extends string>(key: keyof Look, list: readonly T[]) => (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+      {list.map(v => {
+        const on = look[key] === v;
+        return (
+          <Pressable key={v} onPress={() => set(key, v as never)} accessibilityRole="radio" accessibilityState={{ selected: on }}
+            style={{ paddingVertical: 10, paddingHorizontal: 14, borderRadius: 16, borderWidth: 2.5, borderColor: C.line, backgroundColor: on ? C.sun : C.white }}>
+            <Text style={{ fontFamily: F.black, fontSize: 14, color: on ? C.onBright : C.ink }}>{nm(v)}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+  const label = (en: string, he: string) => <Text style={{ fontFamily: F.black, fontSize: 13, color: C.soft, marginTop: 14, marginBottom: 6, textAlign: 'center' }}>{tx(en, he)}</Text>;
+
   return (
     <Modal transparent={false} animationType="slide" onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: C.lilac, alignItems: 'center', paddingTop: ins.top, paddingBottom: ins.bottom }}>
         <View style={{ width: pw, flex: 1 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 14, gap: 10 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 12, gap: 10 }}>
             <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx('Close', 'סגור')} style={roundBtn()}>
               <Text style={{ fontFamily: F.black, fontSize: 18, color: C.ink }}>✕</Text>
             </Pressable>
-            <Text style={{ flex: 1, fontFamily: F.black, fontSize: 22, color: C.ink, textAlign: 'center' }}>{initial ? tx('Edit your character', 'עריכת הדמות') : tx('Create your character', 'צור את הדמות שלך')}</Text>
-            <Pressable onPress={() => { setLook(randomLook()); sfx.pop(); setPose('cheer'); setTimeout(() => setPose('stand'), 900); }} hitSlop={10} accessibilityRole="button"
-              accessibilityLabel={tx('Random look', 'מראה אקראי')} style={[roundBtn(), { backgroundColor: C.sun }]}>
+            <Text style={{ flex: 1, fontFamily: F.black, fontSize: 21, color: C.ink, textAlign: 'center' }}>{initial ? tx('Edit your character', 'עריכת הדמות') : tx('Create your character', 'צור את הדמות שלך')}</Text>
+            <Pressable onPress={() => { setLook(randomLook()); sfx.pop(); }} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx('Random look', 'מראה אקראי')} style={[roundBtn(), { backgroundColor: C.sun }]}>
               <Text style={{ fontSize: 18 }}>🎲</Text>
             </Pressable>
           </View>
-          {/* the preview on a little stage */}
-          <Pressable onPress={() => { setBack(b => !b); sfx.tap(); }} accessibilityRole="button" accessibilityLabel={tx('Turn around', 'להסתובב')}
-            style={{ alignItems: 'center', justifyContent: 'flex-end', height: previewH + 34 }}>
-            <View style={{ position: 'absolute', bottom: 12, width: 190, height: 46, borderRadius: 100, backgroundColor: C.sun, borderWidth: 3, borderColor: C.line }} />
-            <View style={{ position: 'absolute', bottom: 22, width: 130, height: 22, borderRadius: 100, backgroundColor: 'rgba(43,27,110,0.18)' }} />
-            <View style={{ zIndex: 2, marginBottom: 26 }}><AvatarCanvas look={look} w={Math.round(previewH * 0.72)} h={previewH} pose={pose} animate back={back} mood="happy" /></View>
-          </Pressable>
-          <Text style={{ fontFamily: F.black, fontSize: 18, color: C.ink, textAlign: 'center', marginTop: 2 }}>{name}</Text>
-          <Text style={{ fontFamily: F.bold, fontSize: 12, color: C.soft, textAlign: 'center' }}>{tx('Tap the character to turn around', 'הקש על הדמות כדי שתסתובב')}</Text>
-          {/* categories */}
+          <View style={{ height: previewH, marginTop: 4 }}>
+            {WEB && <canvas ref={canvas} style={{ width: pw, height: previewH, display: 'block' }} />}
+            {state !== 'ready' && (
+              <View pointerEvents="none" style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center' } as object}>
+                <Text style={{ fontFamily: F.black, fontSize: 15, color: C.soft }}>{state === 'error' ? tx('Could not load the 3D character. Check the connection and try again.', 'לא הצלחתי לטעון את הדמות. בדוק את החיבור ונסה שוב.') : tx('Loading your character…', 'טוען את הדמות…')}</Text>
+              </View>
+            )}
+          </View>
+          <Text style={{ fontFamily: F.black, fontSize: 17, color: C.ink, textAlign: 'center' }}>{name}</Text>
+          <Text style={{ fontFamily: F.bold, fontSize: 12, color: C.soft, textAlign: 'center' }}>{tx('Drag the character to turn it', 'גרור את הדמות כדי לסובב')}</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginTop: 10 }} contentContainerStyle={{ paddingHorizontal: 14, gap: 8 }}>
-            {cats.map(c => {
-              const on = c.key === cat.key;
+            {CAT_LIST.map(c => {
+              const on = c.id === cat;
               return (
-                <Pressable key={c.key} onPress={() => { setCat(c); sfx.tap(); }} accessibilityRole="tab" accessibilityState={{ selected: on }}
-                  style={{ paddingVertical: 9, paddingHorizontal: 15, borderRadius: 999, borderWidth: 2.5, borderColor: C.line, backgroundColor: on ? C.deep : C.white }}>
+                <Pressable key={c.id} onPress={() => { setCat(c.id); sfx.tap(); }} accessibilityRole="tab" accessibilityState={{ selected: on }}
+                  style={{ paddingVertical: 9, paddingHorizontal: 14, borderRadius: 999, borderWidth: 2.5, borderColor: C.line, backgroundColor: on ? C.deep : C.white, flexDirection: 'row', gap: 6 }}>
+                  <Text style={{ fontSize: 15 }}>{c.icon}</Text>
                   <Text style={{ fontFamily: F.black, fontSize: 14, color: on ? C.sun : C.ink }}>{tx(c.en, c.he)}</Text>
                 </Pressable>
               );
             })}
           </ScrollView>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
-            {cat.colors && cat.colors.map((col, i) => {
-              const on = look[cat.key] === i;
-              return (
-                <Pressable key={col} onPress={() => set(cat.key, i)} accessibilityRole="radio" accessibilityState={{ selected: on }} accessibilityLabel={`${tx(cat.en, cat.he)} ${i + 1}`}
-                  style={{ width: 54, height: 54, borderRadius: 27, backgroundColor: col, borderWidth: on ? 5 : 3, borderColor: on ? C.sun : C.line, transform: [{ scale: on ? 1.08 : 1 }] }} />
-              );
-            })}
-            {cat.styles && cat.styles.map(st => {
-              const on = look[cat.key] === st;
-              const v = { ...look, [cat.key]: st } as Look;
-              return (
-                <Pressable key={st} onPress={() => set(cat.key, st)} accessibilityRole="radio" accessibilityState={{ selected: on }} accessibilityLabel={st}
-                  style={{ width: 82, height: 82, borderRadius: 22, backgroundColor: on ? C.sun : C.white, borderWidth: 3, borderColor: C.line, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
-                  <AvatarCanvas look={v} w={76} h={76} bust />
-                </Pressable>
-              );
-            })}
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14 }}>
+            {cat === 'body' && (<>{chips('body', BODIES)}{label('Skin tone', 'גוון עור')}{swatches('skin', SKIN)}</>)}
+            {cat === 'hair' && (<>{chips('hair', HAIRS)}{label('Hair colour', 'צבע שיער')}{swatches('hairColor', HAIR_COLORS)}</>)}
+            {cat === 'beard' && (<>{chips('beard', BEARDS)}{label('Colour follows the hair', 'הצבע לפי השיער')}{swatches('hairColor', HAIR_COLORS)}</>)}
+            {cat === 'top' && (<>{chips('top', TOPS)}{label('Colour', 'צבע')}{swatches('topColor', CLOTH)}</>)}
+            {cat === 'bottom' && (<>{chips('bottom', BOTTOMS)}{label('Colour', 'צבע')}{swatches('bottomColor', BOTTOM_COLORS)}</>)}
+            {cat === 'shoes' && (<>{label('Sneakers', 'סניקרס')}{swatches('shoes', SHOE_COLORS)}{label('Sole', 'סוליה')}{swatches('sole', SOLE_COLORS)}</>)}
           </ScrollView>
-          <View style={{ padding: 16 }}>
-            <Pressable onPress={() => { sfx.unlock(); onSave(look); }} accessibilityRole="button"
+          <View style={{ padding: 16, paddingTop: 6 }}>
+            <Pressable onPress={() => { sfx.unlock(); let pic: string | null = null; try { pic = stage.current?.portrait() ?? null; } catch { pic = null; } onSave(look, pic); }} accessibilityRole="button"
               style={({ pressed }) => [{ backgroundColor: C.mint, borderRadius: 22, paddingVertical: 16, alignItems: 'center', borderWidth: 3, borderColor: C.line,
                 shadowColor: C.line, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 1, shadowRadius: 0 }, pressed && { transform: [{ translateY: 3 }] }]}>
               <Text style={{ fontFamily: F.black, fontSize: 19, color: C.onBright }}>{tx("That's me! Let's go", 'זה אני! יאללה')}</Text>
@@ -193,25 +225,18 @@ const roundBtn = () => ({ width: 42, height: 42, borderRadius: 21, borderWidth: 
 
 /* ------------------------------------------------------------------ the world */
 
-type Av = {
-  x: number; y: number; path: [number, number][]; pose: Pose; back: boolean; face: 1 | -1; spot: string | null; until: number;
-  speech: { text: string; until: number } | null; jump: number; command: number; mood?: Mood; wake: number; stepAt: number;
-};
 type Bubble = { x: number; y: number; born: number; kind: 'cash' | 'xp' | 'drink' | 'idea' | 'heart'; popped: number; vx: number };
 type Part = { x: number; y: number; vx: number; vy: number; born: number; life: number; col: string; size: number; kind: 'confetti' | 'spark' | 'drop' | 'coin' };
 
-const SCENES: SceneId[] = ['home', 'work', 'bar', 'garage'];
-const SPEED = 1.9;
-
 const LABELS: Record<string, [string, string]> = {
-  books: ['Economics books 📚', 'ספרי כלכלה 📚'], desk: ['Your desk', 'השולחן שלך'], chair: ['Gaming chair', 'כיסא גיימינג'], laptop: ['Markets are open 📈', 'השווקים פתוחים 📈'],
-  monitor: ['Second screen for trading', 'מסך שני למסחר'], bed: ['Bed. Between midnight and 6 you sleep here 😴', 'מיטה. בין חצות ל-6 ישנים כאן 😴'],
-  lamp: ['Night lamp', 'מנורת לילה'], floorlamp: ['Floor lamp', 'מנורה עומדת'], sofa: ['Comfy sofa 🛋️', 'ספה נוחה 🛋️'], tv: ['Game time 🎮', 'זמן משחק 🎮'],
-  aquarium: ['You fed the fish 🐠', 'האכלת את הדגים 🐠'], plant: ['Watered 💧', 'השקית 💧'], trophy: ['The trophy for ₪50,000 saved 🏆', 'הגביע על ₪50,000 בחיסכון 🏆'],
-  bench: ['Test bench', 'עמדת בדיקות'], tester: ['Harness test: PASS ✓', 'בדיקת רתמה: PASS ✓'], bins: ['Connector bins', 'מגירות מחברים'], drum: ['Cable drum', 'תוף כבלים'],
-  extinguisher: ['Safety first 🧯', 'בטיחות קודם כל 🧯'], cart: ['Parts cart', 'עגלת חלקים'], lamp2: ['Magnifier lamp 🔍', 'מנורת זכוכית מגדלת 🔍'],
-  counter: ['The bar', 'הבר'], backbar: ['Fridges', 'מקררים'], stool: ['Bar stool', 'כיסא בר'], cocktail: ['Cosmopolitan 🍸', 'קוסמופוליטן 🍸'], beer: ['Cold beer 🍺', 'בירה קרה 🍺'],
-  toolbox: ['Tool chest 🧰', 'ארגז כלים 🧰'], tires: ['Spare tires', 'צמיגים רזרביים'], boxes: ['Storage', 'מחסן'],
+  bed: ['Bed. Between midnight and 6 you sleep here 😴', 'מיטה. בין חצות ל-6 ישנים כאן 😴'], lamp: ['Floor lamp', 'מנורה עומדת'],
+  couch: ['Sofa time 🛋️', 'זמן ספה 🛋️'], tv: ['Game time 🎮', 'זמן משחק 🎮'], desk: ['Markets are open 📈', 'השווקים פתוחים 📈'],
+  fridge: ['Something cold 🥤', 'משהו קר 🥤'], sink: ['Cooking something 🍳', 'מבשל משהו 🍳'], wardrobe: ['Time to change 👕', 'מחליפים בגדים 👕'],
+  plant: ['Watered 💧', 'השקית 💧'], aquarium: ['You fed the fish 🐠', 'האכלת את הדגים 🐠'], trophy: ['The trophy for ₪50,000 saved 🏆', 'הגביע על ₪50,000 בחיסכון 🏆'],
+  diploma: ['Practical engineer, electronics 🎓', 'הנדסאי אלקטרוניקה 🎓'], monitor: ['Second screen for trading', 'מסך שני למסחר'], wallscreen: ['Your portfolio, live 📊', 'התיק שלך, בזמן אמת 📊'],
+  neon: ['Clock in. Level up.', 'מחתימים. עולים רמה.'], sofa: ['Your new armchair 🛋️', 'הכורסה החדשה שלך 🛋️'],
+  bench: ['Test bench', 'עמדת בדיקות'], tester: ['Harness test: PASS ✓', 'בדיקת רתמה: PASS ✓'], drum: ['Cable drum', 'תוף כבלים'], cart: ['Parts cart', 'עגלת חלקים'], lamp2: ['Magnifier lamp 🔍', 'מנורת זכוכית מגדלת 🔍'],
+  counter: ['The bar', 'הבר'], stool: ['Bar stool', 'כיסא בר'],
 };
 
 function useStats(s: SimStore) {
@@ -220,7 +245,7 @@ function useStats(s: SimStore) {
   return { stats: useMemo(() => simStats(s, now), [s, Math.floor(now / 5000)]), now }; // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose: () => void; onEdit: () => void }) {
+function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose: () => void; onEdit: (cat: CatId) => void }) {
   const { stats } = useStats(s);
   const ins = useSafeAreaInsets();
   const live = stats.live;
@@ -229,191 +254,220 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   const [toast, setToast] = useState<{ text: string; key: number } | null>(null);
   const [sheet, setSheet] = useState(false);
   const [zoomed, setZoomed] = useState(true);
+  const [menu, setMenu] = useState(false);
+  const [engine, setEngine] = useState<'off' | 'cranking' | 'running'>('off');
+  const [load, setLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const fresh = UNLOCKS.filter(u => qualifies(u, stats) && !s.sim.seen.includes(u.id));
   const [celebrate, setCelebrate] = useState(fresh.length > 0);
   const hide = s.settings.privacy;
   const M = (n: number) => (hide ? '•••' : money(n));
-  const ref = useRef<HTMLCanvasElement | null>(null);
+  const glRef = useRef<HTMLCanvasElement | null>(null);
+  const fxRef = useRef<HTMLCanvasElement | null>(null);
+  const world = useRef<World3D | null>(null);
   const seen = useMemo(() => new Set(s.sim.seen), [s.sim.seen]);
   const workJob = s.jobs.find(j => !/\bbar\b|בר/i.test(j.name)) ?? s.jobs[0];
+  const barJob = s.jobs.find(j => /\bbar\b|בר|bartend|ברמן/i.test(j.name));
+  const fx = useRef({ bubbles: [] as Bubble[], parts: [] as Part[], speech: null as null | { text: string; until: number }, lastBubble: 0, t0: performance.now() });
+  const nowT = () => (performance.now() - fx.current.t0) / 1000;
 
-  useEffect(() => { setSfx(s.settings.music); return () => engineOff(); }, [s.settings.music]);
+  useEffect(() => { setSfx(s.settings.music); world.current?.setMuted(!s.settings.music); }, [s.settings.music]);
 
-  // Live engine state lives in a ref; the canvas loop reads it every frame.
-  const eng = useRef({
-    av: { x: 4.2, y: 4.6, path: [], pose: 'stand', back: false, face: 1, spot: null, until: 0, speech: null, jump: 0, command: 0, wake: 0, stepAt: 0 } as Av,
-    bubbles: [] as Bubble[], parts: [] as Part[], hits: [] as { id: string; x0: number; y0: number; x1: number; y1: number }[],
-    avBox: null as null | { x0: number; y0: number; x1: number; y1: number },
-    cam: { f: 0, fx: 4, fy: 4 }, zoom: true,
-    carOn: false, puffs: [] as Puff[], tvOn: true, lastBubble: 0, lastPuff: 0, hot: null as string | null,
-    v: null as V | null, scene: scene as SceneId, stats, seen, t0: performance.now(),
-  });
-  eng.current.stats = stats; eng.current.seen = seen; eng.current.scene = scene;
-
-  // Put the avatar in its place whenever the room changes.
+  // create the 3D world once
   useEffect(() => {
-    const e = eng.current, av = e.av, sp = Object.values(SPOTS[scene])[0];
-    if (sp) { av.x = sp.x + (scene === 'home' ? 0 : 0); av.y = sp.y; av.path = []; av.spot = Object.keys(SPOTS[scene])[0]; av.pose = sp.pose; av.back = !!sp.back; av.face = sp.face ?? 1; av.until = 0; }
-    if (scene === 'home') { av.x = 4.3; av.y = 4.9; av.spot = 'center'; av.pose = 'wave'; av.back = false; av.until = (performance.now() - e.t0) / 1000 + 2.5; }
-    if (scene !== 'garage' && e.carOn) { e.carOn = false; engineOff(); }
-  }, [scene]);
-
-  const avatarHere = (sc: SceneId) => (live ? live.scene === sc : sc === 'home' || sc === 'garage');
-
-  useEffect(() => {
-    if (!WEB) return;
-    const cv = ref.current; if (!cv || !size.w) return;
-    const dpr = Math.min(2.5, window.devicePixelRatio || 1);
-    cv.width = Math.round(size.w * dpr); cv.height = Math.round(size.h * dpr);
-    const c = cv.getContext('2d'); if (!c) return;
-    let raf = 0, last = performance.now();
-    const W = size.w, H = size.h;
-    const u0 = Math.min((W * 0.94) / (16 * K), H / 13.4);
-    const frame = () => {
-      const e = eng.current, nowMs = performance.now(), t = (nowMs - e.t0) / 1000, dt = Math.min(0.05, (nowMs - last) / 1000); last = nowMs;
-      const d = new Date(), hour = d.getHours() + d.getMinutes() / 60;
-      const sc = e.scene, here = avatarHere(sc), av = e.av;
-      const sleeping = sc === 'home' && here && (hour < 6) && t > av.wake;
-      // the camera eases between the whole room and a close view that follows the avatar
-      const cam = e.cam, k1 = 1 - Math.exp(-dt * 3.2);
-      const want = e.zoom && here ? 1 : 0;
-      const [tfx, tfy] = sleeping ? [1.2, 6.4] : here ? [av.x, av.y] : [4, 4];
-      cam.f += (want - cam.f) * k1; cam.fx += (tfx - cam.fx) * k1; cam.fy += (tfy - cam.fy) * k1;
-      const f = cam.f, u = u0 * (1 + 0.62 * f);
-      const Fx = 4 + (cam.fx - 4) * f, Fy = 4 + (cam.fy - 4) * f, Fz = 1.1 * f;
-      const Sy = (H / 2 + 1.9 * u0) * (1 - f) + H * 0.6 * f;
-      const v: V = { c, u, ox: W / 2 - (Fx - Fy) * K * u, oy: Sy - (Fx + Fy) * 0.5 * u + Fz * u, t, hits: [], line: 'rgba(28,16,74,0.62)', lw: Math.max(1, u * 0.045) };
-      e.v = v;
-
-      // move the avatar
-      if (here && !sleeping) stepAvatar(e, sc, t, dt, hour);
-
-      // background behind the room
-      c.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const night = sc === 'bar' ? 0.7 : sc === 'work' ? 0 : nightness(hour);
-      const g = c.createLinearGradient(0, 0, 0, H);
-      const dark = isDark();
-      const top = night > 0.5 || dark ? (sc === 'bar' ? '#1C1440' : '#1E1650') : sc === 'work' ? '#EEF3FB' : sc === 'bar' ? '#2A2060' : '#F6F2FF';
-      const bot = night > 0.5 || dark ? '#0D0929' : sc === 'work' ? '#D2DCEE' : sc === 'bar' ? '#140E33' : '#DCD1FF';
-      g.addColorStop(0, top); g.addColorStop(1, bot); c.fillStyle = g; c.fillRect(0, 0, W, H);
-
-      const s0 = u / 24;
-      const drawAv = () => {
-        const [sx, sy] = P(v, av.x, av.y, 0);
-        const jump = av.jump > t ? Math.sin(((av.jump - t) / 0.6) * Math.PI) * 14 * s0 : 0;
-        const opts: AvatarOpts = { x: sx, y: sy - jump, s: s0, pose: av.pose, t, back: av.back, face: av.face, mood: av.mood, line: '#24165E' };
-        drawAvatar(c, look, opts);
-        e.avBox = { x0: sx - 18 * s0, y0: sy - 80 * s0, x1: sx + 18 * s0, y1: sy + 4 * s0 };
-      };
-      const drawHead = (x: number, y: number, s: number) => {
-        c.save(); c.translate(x, y); c.rotate(-1.05); c.beginPath(); c.arc(0, 0, 19 * s, 0, 7); c.clip();
-        drawAvatar(c, look, { x: 0, y: 56 * s, s, mood: 'sleepy', shadow: false, line: '#24165E', t: 0 }); c.restore();
-        c.fillStyle = '#FFFFFF'; c.strokeStyle = '#2B1B6E'; c.lineWidth = 3; c.font = `900 ${Math.round(14 * s * 1.6)}px Rubik_900Black, Rubik, sans-serif`;
-        for (let i = 0; i < 3; i++) { const k = ((t * 0.6 + i / 3) % 1); c.globalAlpha = 1 - k; const zx = x + 14 * s + k * 26 * s, zy = y - 24 * s - k * 46 * s; c.strokeText('z', zx, zy); c.fillText('z', zx, zy); }
-        c.globalAlpha = 1;
-        e.avBox = { x0: x - 22 * s, y0: y - 30 * s, x1: x + 22 * s, y1: y + 12 * s };
-      };
-      (e as { avBox: unknown }).avBox = null;
-      DRAW[sc](v, {
-        t, hour, has: id => e.seen.has(id), carOn: e.carOn, carT: 0, puffs: e.puffs, history: Object.keys(s.profile.history).sort().map(k => s.profile.history[k]),
-        jobName: (live?.job ?? workJob)?.name ?? 'Work', hot: e.hot, tvOn: e.tvOn,
-        avatar: here ? { x: av.x, y: av.y, draw: drawAv, sleeping, drawHead } : null,
-      }, W, H);
-      e.hits = v.hits;
-
-      // exhaust puffs while the engine runs
-      if (e.carOn && t - e.lastPuff > 0.22) { e.lastPuff = t; e.puffs.push({ x: 1.5, y: 3.5 + Math.random() * 0.2, z: 0.32, r: 0.1 + Math.random() * 0.06, born: t }); e.puffs = e.puffs.filter(p => t - p.born < 1.7); }
-
-      // bubbles of progress while working, like a game studio's points
-      if (here && !sleeping && e.avBox && t - e.lastBubble > (live && live.scene === sc ? 1.35 : 4.5)) {
-        const working = live && live.scene === sc;
-        const atDesk = sc === 'home' && av.spot === 'desk' && !av.path.length;
-        if (working || atDesk) {
-          e.lastBubble = t;
-          const kinds: Bubble['kind'][] = working ? (sc === 'bar' ? ['cash', 'drink', 'heart'] : ['cash', 'xp', 'xp']) : ['idea', 'xp'];
-          e.bubbles.push({ x: (e.avBox.x0 + e.avBox.x1) / 2, y: e.avBox.y0 + 4, born: t, kind: kinds[Math.floor(Math.random() * kinds.length)], popped: 0, vx: (Math.random() - 0.5) * 30 });
-        }
+    if (!WEB || !glRef.current || !size.w || world.current) return;
+    let dead = false;
+    worldLib().then(async lib => {
+      const w = await lib.World3D.create(glRef.current!, look, ASSETS, { dark: isDark() });
+      if (dead) { w.dispose(); return; }
+      w.resize(size.w, size.h);
+      w.setMuted(!s.settings.music);
+      w.setUnlocked(new Set(s.sim.seen));
+      w.onEvent = ev => onWorldEvent(ev);
+      w.onScreens = (sc, place, t) => drawScreens(sc, place, t);
+      world.current = w;
+      (window as unknown as { __world?: World3D }).__world = w;
+      // first visit after an update: make the Me card's portrait from the current look
+      if (!readPortrait()) {
+        try {
+          const cv = document.createElement('canvas');
+          const people = (await lib.preload(ASSETS.kit, ASSETS.people))[1];
+          const st = new lib.AvatarStage(cv, people, look);
+          savePortrait(st.portrait());
+          st.dispose();
+        } catch { /* the card keeps its emoji */ }
       }
-      drawBubbles(c, e, t, u);
-      drawParts(c, e, t, dt);
-      if (here && av.speech && av.speech.until > t && e.avBox) drawSpeech(c, av.speech.text, (e.avBox.x0 + e.avBox.x1) / 2, e.avBox.y0 - 6, W, u, av.speech.until - t);
-      raf = requestAnimationFrame(frame);
-    };
-    raf = requestAnimationFrame(frame);
-    const vis = () => { if (document.hidden) cancelAnimationFrame(raf); else { last = performance.now(); raf = requestAnimationFrame(frame); } };
-    document.addEventListener('visibilitychange', vis);
-    return () => { cancelAnimationFrame(raf); document.removeEventListener('visibilitychange', vis); };
+      enter(scene, w);
+      w.start();
+      setLoad('ready');
+    }).catch(() => !dead && setLoad('error'));
+    return () => { dead = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.w, size.h, look, live?.scene, s.profile.history]);
+  }, [size.w > 0]);
+  useEffect(() => () => { world.current?.dispose(); world.current = null; }, []);
+  useEffect(() => { if (world.current && size.w) world.current.resize(size.w, size.h); }, [size.w, size.h]);
+  useEffect(() => { world.current?.setLook(look); }, [look]);
+  useEffect(() => { world.current?.setUnlocked(seen); }, [seen]);
+  useEffect(() => { world.current?.setDark(isDark()); });
+  // pause while the app is in the background
+  useEffect(() => {
+    const vis = () => { const w = world.current; if (!w) return; if (document.hidden) { w.stop(); w.gas(false); } else w.start(); };
+    document.addEventListener('visibilitychange', vis);
+    return () => document.removeEventListener('visibilitychange', vis);
+  }, []);
 
-  const say = (text: string, secs = 3.2) => { const e = eng.current, t = (performance.now() - e.t0) / 1000; e.av.speech = { text, until: t + secs }; };
+  const placeOf = (sc: SceneId): PlaceId => (sc === 'garage' ? 'home' : sc);
+  const presentIn = (sc: SceneId) => (live ? live.scene === sc : sc === 'home' || sc === 'garage');
+  function enter(sc: SceneId, w = world.current) {
+    if (!w) return;
+    const p = placeOf(sc);
+    const label = p === 'work' ? (live?.scene === 'work' ? live.job.name : workJob?.name) ?? 'Sabag Electronics' : p === 'bar' ? (barJob?.name ?? tx('The Bar', 'הבר')) : '';
+    if (w.placeId !== p) w.setPlace(p, label, presentIn(sc));
+    w.present = presentIn(sc);
+    w.focus(sc === 'garage' && !presentIn('home') ? 16 : null);
+    if (sc === 'garage' && presentIn('garage') && w.activity !== 'drive') w.walkTo(15.4, 4.5);
+    if (sc === 'home' && presentIn('home') && w.avatar.root.position.x > 11.6 && w.activity !== 'drive') w.walkTo(5.2, 3.4);
+    // at night the avatar is in bed
+    const h = new Date().getHours();
+    if (sc === 'home' && presentIn('home') && h < 6 && w.activity !== 'sleep') w.doAt('sleep', 'sleep');
+  }
+  useEffect(() => { enter(scene); setMenu(false); }, [scene]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const say = (text: string, secs = 3.2) => { fx.current.speech = { text, until: nowT() + secs }; };
   const showToast = (text: string) => setToast({ text, key: Date.now() });
   useEffect(() => { if (!toast) return; const k = setTimeout(() => setToast(null), 2600); return () => clearTimeout(k); }, [toast]);
 
   const burst = (x: number, y: number, kind: Part['kind'], n = 14) => {
-    const e = eng.current, t = (performance.now() - e.t0) / 1000;
+    const t = nowT();
     const cols = kind === 'drop' ? ['#6EC8FF', '#B7F0FF'] : kind === 'coin' ? ['#FFC933', '#FFE08A'] : ['#FFC933', '#FF5C5C', '#19D3A2', '#4DA3FF', '#FF7AC6'];
-    for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 140; e.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120, born: t, life: 0.9 + Math.random() * 0.6, col: cols[i % cols.length], size: 3 + Math.random() * 4, kind }); }
+    for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 140; fx.current.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120, born: t, life: 0.9 + Math.random() * 0.6, col: cols[i % cols.length], size: 3 + Math.random() * 4, kind }); }
   };
 
-  const walkTo = (x: number, y: number, spot: string | null = null) => {
-    const e = eng.current, av = e.av, t = (performance.now() - e.t0) / 1000;
-    av.path = route(scene, av.x, av.y, x, y); av.spot = spot; av.command = t + 14; av.until = t + 14;
-  };
-
-  const onTap = (ev: { clientX: number; clientY: number }) => {
-    const cv = ref.current, e = eng.current; if (!cv || !e.v) return;
-    const r = cv.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top, t = (performance.now() - e.t0) / 1000;
-    // bubbles first
-    for (const b of e.bubbles) {
-      if (b.popped) continue;
-      const age = t - b.born, bx = b.x + b.vx * age * 0.4 + Math.sin(age * 3 + b.born) * 6, by = b.y - age * 46;
-      if (Math.hypot(bx - x, by - y) < 22) { b.popped = t; sfx.pop(); burst(bx, by, 'spark', 10); return; }
-    }
-    if (e.avBox && x >= e.avBox.x0 && x <= e.avBox.x1 && y >= e.avBox.y0 && y <= e.avBox.y1) {
-      const av = e.av;
-      if (scene === 'home' && new Date().getHours() < 6 && t > av.wake) { av.wake = t + 90; say(tx('Huh? Just five more minutes… 😴', 'מה? עוד חמש דקות… 😴')); return; }
-      const ls = lines(e.stats, s.settings.name, new Date().getHours(), hide, money);
-      say(ls[Math.floor(Math.random() * ls.length)]); av.jump = t + 0.6; sfx.hello();
-      if (!av.path.length) { const prev = av.pose; av.pose = 'cheer'; setTimeout(() => { if (av.pose === 'cheer') av.pose = prev === 'cheer' ? 'stand' : prev; }, 1200); }
+  function onWorldEvent(ev: WorldEvent) {
+    const w = world.current; if (!w) return;
+    if (ev.type === 'engine') { setEngine(ev.state); if (ev.state === 'running') showToast(tx('Vroom! Black Ford Focus Sport, 2012, 1.6 🏁', 'ברררום! פורד פוקוס ספורט שחורה, 2012, 1.6 🏁')); return; }
+    if (ev.type === 'floor') { sfx.step(); setMenu(false); return; }
+    if (ev.type === 'avatar') {
+      if (w.activity === 'sleep') { w.stand(); say(tx('Huh? Just five more minutes… 😴', 'מה? עוד חמש דקות… 😴')); return; }
+      const ls = lines(stats, s.settings.name, new Date().getHours(), hide, money);
+      say(ls[Math.floor(Math.random() * ls.length)]); sfx.hello();
+      if (w.placeId === 'home' && presentIn('home')) setMenu(m => !m);
       return;
     }
-    for (let i = e.hits.length - 1; i >= 0; i--) {
-      const h = e.hits[i];
-      if (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) { item(h.id, x, y); return; }
-    }
-    if (!avatarHere(scene)) return;
-    const [fx, fy] = toFloor(e.v, x, y);
-    if (fx > 0.35 && fx < RX - 0.3 && fy > 0.35 && fy < RY - 0.3 && !blocked(scene, fx, fy)) { walkTo(fx, fy); sfx.step(); }
-  };
+    item(ev.id);
+  }
 
-  const item = (id: string, x: number, y: number) => {
-    const e = eng.current;
+  function item(id: string) {
+    const w = world.current; if (!w) return;
     const L = LABELS[id];
+    const home = w.placeId === 'home' && presentIn('home');
+    const head = w.headOnScreen();
     switch (id) {
-      case 'car':
-        e.carOn = !e.carOn;
-        if (e.carOn) { engineOn(); showToast(tx('Vroom! Black Ford Focus Sport, 2012, 1.6 🏁', 'ברררום! פורד פוקוס ספורט שחורה, 2012, 1.6 🏁')); e.av.jump = (performance.now() - e.t0) / 1000 + 0.6; }
-        else { engineOff(); showToast(tx('Engine off', 'המנוע כבוי')); }
-        return;
-      case 'tv': e.tvOn = !e.tvOn; sfx.tap(); if (e.tvOn && e.seen.has('sofa') && avatarHere('home')) walkTo(SPOTS.home.sofa.x, SPOTS.home.sofa.y, 'sofa'); showToast(e.tvOn ? tx(L[0], L[1]) : tx('TV off', 'הטלוויזיה כבויה')); return;
-      case 'laptop': case 'desk': case 'chair': case 'monitor': if (avatarHere('home')) walkTo(SPOTS.home.desk.x, SPOTS.home.desk.y, 'desk'); break;
-      case 'aquarium': sfx.splash(); burst(x, y, 'drop', 12); break;
-      case 'plant': sfx.splash(); burst(x, y, 'drop', 10); break;
-      case 'piggy': sfx.coin(); burst(x, y, 'coin', 12); showToast(tx(`Saved so far: ${M(e.stats.saved)} 🐷`, `נחסך עד עכשיו: ${M(e.stats.saved)} 🐷`)); return;
-      case 'tipjar': sfx.coin(); burst(x, y, 'coin', 12); showToast(tx('Tips go in the jar 🫙', 'הטיפים נכנסים לצנצנת 🫙')); return;
+      case 'car': if (home || w.engine.state !== 'off') { sfx.tap(); w.toggleEngine(); } return;
+      case 'couch': case 'tv': if (home) w.doAt('couch', 'tv'); break;
+      case 'desk': case 'monitor': case 'wallscreen': if (home) w.doAt('desk', 'type'); break;
+      case 'bed': if (home) w.doAt('sleep', 'sleep'); break;
+      case 'fridge': if (home) w.doAt('fridge', 'fridge'); break;
+      case 'sink': if (home) w.doAt('kitchen', 'cook'); break;
+      case 'wardrobe': if (home) { w.doAt('wardrobe', 'wardrobe'); setTimeout(() => onEdit('top'), 2600); } break;
+      case 'aquarium': case 'plant': sfx.splash(); burst(head.x, head.y + 60, 'drop', 12); break;
+      case 'piggy': sfx.coin(); burst(head.x, head.y + 40, 'coin', 12); showToast(tx(`Saved so far: ${M(stats.saved)} 🐷`, `נחסך עד עכשיו: ${M(stats.saved)} 🐷`)); return;
+      case 'tipjar': sfx.coin(); burst(head.x, head.y + 40, 'coin', 12); showToast(tx('Tips go in the jar 🫙', 'הטיפים נכנסים לצנצנת 🫙')); return;
       case 'tester': sfx.coin(); break;
-      case 'bed': if (avatarHere('home')) walkTo(1.9, 4.9, 'bedside'); break;
       default: sfx.tap();
     }
     if (L) showToast(tx(L[0], L[1]));
+  }
+
+  // what the screens in the world show
+  function drawScreens(sc: CanvasTex[], place: PlaceId, t: number) {
+    for (const c of sc) {
+      const g = c.ctx, W = c.w, H = c.h;
+      if (place === 'work') {
+        const n = Math.floor(stats.monthHours * 9) + Math.floor(t / 4) % 9;
+        g.fillStyle = '#071a10'; g.fillRect(0, 0, W, H);
+        g.fillStyle = '#3ddc97'; g.font = `900 ${Math.round(H * 0.2)}px sans-serif`; g.textAlign = 'center';
+        g.fillText('PASS ✓', W / 2, H * 0.42);
+        g.font = `700 ${Math.round(H * 0.11)}px sans-serif`; g.fillStyle = '#b2f2bb';
+        g.fillText(`${128}/${128} · #${1000 + n}`, W / 2, H * 0.68);
+      } else if (c.w === 512 && c.h === 288 && sc.indexOf(c) === 0) {
+        // TV: a little side-scrolling game
+        const gr = g.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, '#3b2a8f'); gr.addColorStop(1, '#ff7a59');
+        g.fillStyle = gr; g.fillRect(0, 0, W, H);
+        g.fillStyle = '#ffd34d'; g.beginPath(); g.arc(W * 0.75, H * 0.35, 34, 0, 7); g.fill();
+        g.fillStyle = '#1a1446';
+        for (let i = 0; i < 10; i++) { const x = ((i * 70 - t * 60) % (W + 80) + W + 80) % (W + 80) - 40; g.fillRect(x, H - 90 - (i % 3) * 26, 52, 120); }
+        g.fillStyle = '#19d3a2'; const jy = Math.abs(Math.sin(t * 2.2)) * 50; g.fillRect(110, H - 125 - jy, 26, 34);
+      } else {
+        // charts: the real net-worth history when there is one
+        const hist = Object.keys(s.profile.history).sort().map(k => s.profile.history[k]).map(h => (typeof h === 'number' ? h : (h as { worth?: number }).worth ?? 0));
+        const pts = hist.length > 1 ? hist : Array.from({ length: 24 }, (_, i) => 50 + i * 3 + Math.sin(i * 0.8 + t * 0.3) * 8);
+        const lo = Math.min(...pts), hi = Math.max(...pts) || 1;
+        g.fillStyle = '#0f1424'; g.fillRect(0, 0, W, H);
+        g.strokeStyle = 'rgba(255,255,255,0.08)'; g.lineWidth = 2;
+        for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(0, (H * i) / 4); g.lineTo(W, (H * i) / 4); g.stroke(); }
+        g.strokeStyle = stats.gain >= 0 ? '#3ddc97' : '#ff6b6b'; g.lineWidth = 6; g.beginPath();
+        pts.forEach((v, i) => { const x = (i / (pts.length - 1)) * (W - 20) + 10, y = H - 20 - ((v - lo) / (hi - lo || 1)) * (H - 50); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+        g.stroke();
+        g.fillStyle = '#ffffff'; g.font = `900 ${Math.round(H * 0.12)}px sans-serif`; g.textAlign = 'left';
+        g.fillText(hide ? '•••' : compact(stats.invested || stats.saved, false), 16, H * 0.18);
+      }
+      c.update();
+    }
+  }
+
+  // bubbles, speech and the tachometer on a 2D layer over the 3D view
+  useEffect(() => {
+    if (!WEB) return;
+    const cv = fxRef.current; if (!cv || !size.w) return;
+    const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+    cv.width = Math.round(size.w * dpr); cv.height = Math.round(size.h * dpr);
+    const c = cv.getContext('2d'); if (!c) return;
+    let raf = 0, last = performance.now();
+    const frame = () => {
+      const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now;
+      const t = nowT(), e = fx.current, w = world.current;
+      c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, size.w, size.h);
+      if (w && w.present && w.avatar.root.visible) {
+        const head = w.headOnScreen();
+        const working = live && live.scene === scene;
+        const atDesk = w.placeId === 'home' && w.activity === 'type';
+        if (t - e.lastBubble > (working ? 1.35 : 4.5) && (working || atDesk)) {
+          e.lastBubble = t;
+          const kinds: Bubble['kind'][] = working ? (w.placeId === 'bar' ? ['cash', 'drink', 'heart'] : ['cash', 'xp', 'xp']) : ['idea', 'xp'];
+          e.bubbles.push({ x: head.x, y: head.y - 10, born: t, kind: kinds[Math.floor(Math.random() * kinds.length)], popped: 0, vx: (Math.random() - 0.5) * 30 });
+        }
+        if (w.activity === 'sleep') drawZzz(c, head.x, head.y, t);
+        if (e.speech && e.speech.until > t) drawSpeech(c, e.speech.text, head.x, head.y - 8, size.w, 24, e.speech.until - t);
+      }
+      drawBubbles(c, e, t, 24);
+      drawParts(c, e, t, dt);
+      if (w && w.engine.state !== 'off') drawTach(c, size.w, size.h, w.engine.rpm, w.engine.state === 'running');
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [size.w, size.h, live?.scene, scene]);
+
+  const onTap = (ev: { clientX: number; clientY: number }) => {
+    const cv = fxRef.current, w = world.current; if (!cv || !w) return;
+    const r = cv.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top, t = nowT();
+    for (const b of fx.current.bubbles) {
+      if (b.popped) continue;
+      const age = t - b.born, bx = b.x + b.vx * age * 0.4 + Math.sin(age * 3 + b.born) * 6, by = b.y - age * 46;
+      if (Math.hypot(bx - x, by - y) < 24) { b.popped = t; sfx.pop(); burst(bx, by, 'spark', 10); return; }
+    }
+    w.tap(x, y);
   };
+
+  const act = (fn: (w: World3D) => void) => { const w = world.current; if (w) { sfx.tap(); fn(w); } setMenu(false); };
 
   const goodNews = () => {
     sfx.unlock();
-    const cv = ref.current; if (cv) { const r = cv.getBoundingClientRect(); for (let i = 0; i < 4; i++) burst(r.width * (0.2 + i * 0.2), r.height * 0.35, 'confetti', 22); }
+    for (let i = 0; i < 4; i++) burst(size.w * (0.2 + i * 0.2), size.h * 0.35, 'confetti', 22);
     s.commitSim({ ...s.sim, seen: [...new Set([...s.sim.seen, ...fresh.map(f => f.id)])] });
     setCelebrate(false);
+    if (world.current && presentIn(scene) && world.current.placeId === 'home') world.current.dance();
   };
 
   const tabs: { id: SceneId; icon: string; label: string }[] = [
@@ -423,16 +477,17 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
     { id: 'garage', icon: '🚗', label: tx('Garage', 'מוסך') },
   ];
   const unlockedCount = UNLOCKS.filter(u => seen.has(u.id)).length;
-  const absent = !avatarHere(scene);
+  const absent = !presentIn(scene);
+  const close = () => { world.current?.engine.stop(); onClose(); };
 
   return (
-    <Modal transparent={false} animationType="fade" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: isDark() ? '#0D0929' : '#EDE7FF', alignItems: 'center', paddingTop: ins.top, paddingBottom: ins.bottom }}>
-        <View style={{ flex: 1, width: '100%', maxWidth: 480 }}>
+    <Modal transparent={false} animationType="fade" onRequestClose={close}>
+      <View style={{ flex: 1, backgroundColor: isDark() ? '#120d33' : '#EDE7FF', alignItems: 'center', paddingTop: ins.top, paddingBottom: ins.bottom }}>
+        <View style={{ flex: 1, width: '100%', maxWidth: 520 }}>
           {/* top: level, money, stats */}
           <View style={{ paddingHorizontal: 12, paddingTop: 10, gap: 8 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Pressable onPress={() => { engineOff(); onClose(); }} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx('Close the world', 'סגור את העולם')} style={roundBtn()}>
+              <Pressable onPress={close} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx('Close the world', 'סגור את העולם')} style={roundBtn()}>
                 <Text style={{ fontFamily: F.black, fontSize: 18, color: C.ink }}>✕</Text>
               </Pressable>
               <View style={[hudPill(), { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 }]}>
@@ -459,17 +514,59 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
             </View>
           </View>
 
-          {/* the room */}
+          {/* the 3D view */}
           <View style={{ flex: 1, marginTop: 6 }} onLayout={ev => setSize({ w: Math.round(ev.nativeEvent.layout.width), h: Math.round(ev.nativeEvent.layout.height) })}>
             {WEB && size.w > 0 && (
-              <canvas ref={ref} onPointerDown={ev => onTap(ev)} style={{ width: size.w, height: size.h, display: 'block', touchAction: 'manipulation', cursor: 'pointer' }} />
+              <>
+                <canvas ref={glRef} style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, display: 'block' }} />
+                <canvas ref={fxRef} onPointerDown={ev => onTap(ev)} style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, display: 'block', touchAction: 'manipulation', cursor: 'pointer' }} />
+              </>
             )}
-            <Pressable onPress={() => { sfx.tap(); eng.current.zoom = !eng.current.zoom; setZoomed(eng.current.zoom); }} accessibilityRole="button"
-              accessibilityLabel={zoomed ? tx('Show the whole room', 'הצג את כל החדר') : tx('Zoom in', 'זום פנימה')}
+            {load !== 'ready' && (
+              <View pointerEvents="none" style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', padding: 24 } as object}>
+                <Text style={{ fontSize: 40 }}>{load === 'error' ? '📡' : '🏗️'}</Text>
+                <Text style={{ fontFamily: F.black, fontSize: 16, color: C.ink, textAlign: 'center', marginTop: 8 }}>
+                  {load === 'error' ? tx('The world could not load. Check the connection and open it again.', 'העולם לא נטען. בדוק את החיבור ופתח שוב.') : tx('Building your world…', 'בונה את העולם שלך…')}
+                </Text>
+              </View>
+            )}
+            <Pressable onPress={() => { sfx.tap(); const z = !zoomed; setZoomed(z); if (world.current) world.current.zoom = z ? 1 : 0; }} accessibilityRole="button"
+              accessibilityLabel={zoomed ? tx('Show the whole place', 'הצג את כל המקום') : tx('Zoom in', 'זום פנימה')}
               style={[roundBtn(), { position: 'absolute', top: 8, [isHe() ? 'left' : 'right']: 10, backgroundColor: zoomed ? C.white : C.sun }]}>
-              <Text style={{ fontSize: 17 }}>{zoomed ? '🏠' : '🔍'}</Text>
+              <Text style={{ fontSize: 17 }}>{zoomed ? '🔭' : '🔍'}</Text>
             </Pressable>
-            {absent && (
+            {menu && !absent && (
+              <View style={{ position: 'absolute', left: 8, right: 8, bottom: 10, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
+                {([
+                  ['🍔', tx('Eat', 'לאכול'), (w: World3D) => w.doAt('eat', 'eat')],
+                  ['🥤', tx('Drink', 'לשתות'), (w: World3D) => w.doAt('fridge', 'fridge')],
+                  ['🚬', tx('Smoke', 'לעשן'), (w: World3D) => w.smoke()],
+                  ['👕', tx('Change clothes', 'להחליף בגדים'), (w: World3D) => { w.doAt('wardrobe', 'wardrobe'); setTimeout(() => onEdit('top'), 2600); }],
+                  ['💃', tx('Dance', 'לרקוד'), (w: World3D) => w.dance()],
+                  ['😴', tx('Sleep', 'לישון'), (w: World3D) => w.doAt('sleep', 'sleep')],
+                ] as [string, string, (w: World3D) => void][]).map(([icon, label, fn]) => (
+                  <Pressable key={label} onPress={() => act(fn)} accessibilityRole="button"
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: C.white, borderRadius: 999, borderWidth: 2.5, borderColor: C.line, paddingVertical: 8, paddingHorizontal: 12 }}>
+                    <Text style={{ fontSize: 16 }}>{icon}</Text>
+                    <Text style={{ fontFamily: F.black, fontSize: 13, color: C.ink }}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+            {engine !== 'off' && (
+              <View style={{ position: 'absolute', bottom: 12, [isHe() ? 'left' : 'right']: 12, alignItems: 'center', gap: 8 }}>
+                <Pressable onPressIn={() => world.current?.gas(true)} onPressOut={() => world.current?.gas(false)} accessibilityRole="button" accessibilityLabel={tx('Gas pedal', 'דוושת גז')}
+                  style={({ pressed }) => ({ width: 86, height: 118, borderRadius: 18, backgroundColor: pressed ? '#3a3a44' : '#22232b', borderWidth: 3, borderColor: C.line, alignItems: 'center', justifyContent: 'center',
+                    transform: [{ perspective: 400 }, { rotateX: pressed ? '18deg' : '0deg' }], shadowColor: C.line, shadowOffset: { width: 0, height: pressed ? 2 : 6 }, shadowOpacity: 1, shadowRadius: 0 })}>
+                  {[0, 1, 2, 3, 4].map(i => <View key={i} style={{ width: 54, height: 5, borderRadius: 3, backgroundColor: '#55566a', marginVertical: 4 }} />)}
+                  <Text style={{ fontFamily: F.black, fontSize: 13, color: '#ffc933', marginTop: 2 }}>{tx('GAS', 'גז')}</Text>
+                </Pressable>
+                <Pressable onPress={() => { sfx.tap(); world.current?.toggleEngine(); }} accessibilityRole="button" style={[hudPill(), { backgroundColor: C.coral }]}>
+                  <Text style={{ fontFamily: F.black, fontSize: 13, color: C.onBright }}>{tx('Engine off', 'כבה מנוע')}</Text>
+                </Pressable>
+              </View>
+            )}
+            {absent && load === 'ready' && (
               <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: 14, alignItems: 'center' }}>
                 <View style={[hudPill(), { paddingVertical: 10, paddingHorizontal: 16, maxWidth: 320, alignItems: 'center' }]}>
                   <Text style={{ fontFamily: F.black, fontSize: 15, color: C.ink, textAlign: 'center' }}>
@@ -495,8 +592,8 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
             )}
           </View>
 
-          {/* rooms and actions */}
-          <View style={{ paddingHorizontal: 12, paddingBottom: 14, gap: 8 }}>
+          {/* places and actions */}
+          <View style={{ paddingHorizontal: 12, paddingBottom: 14, paddingTop: 8, gap: 8 }}>
             <View style={{ flexDirection: 'row', gap: 6 }}>
               {tabs.map(tb => {
                 const on = tb.id === scene, isLive = live?.scene === tb.id;
@@ -514,7 +611,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
               <Pressable onPress={() => { sfx.tap(); setSheet(true); }} accessibilityRole="button" style={[bigBtn(), { flex: 1.3, backgroundColor: C.deep }]}>
                 <Text style={{ fontFamily: F.black, fontSize: 15, color: C.sun }}>{tx(`Upgrades ${unlockedCount}/${UNLOCKS.length}`, `שדרוגים ${unlockedCount}/${UNLOCKS.length}`)}</Text>
               </Pressable>
-              <Pressable onPress={() => { sfx.tap(); engineOff(); onEdit(); }} accessibilityRole="button" style={[bigBtn(), { flex: 1 }]}>
+              <Pressable onPress={() => { sfx.tap(); world.current?.engine.stop(); onEdit('body'); }} accessibilityRole="button" style={[bigBtn(), { flex: 1 }]}>
                 <Text style={{ fontFamily: F.black, fontSize: 15, color: C.ink }}>{tx('Edit character', 'עריכת דמות')}</Text>
               </Pressable>
             </View>
@@ -615,69 +712,13 @@ function Upgrades({ stats, seen, onClose, M }: { stats: Stats; seen: Set<string>
   );
 }
 
-/* ------------------------------------------------------------------ movement, bubbles and effects */
-
-function blocked(sc: SceneId, x: number, y: number) {
-  return BLOCKS[sc].some(([bx, by, bw, bd]) => x > bx - 0.25 && x < bx + bw + 0.25 && y > by - 0.25 && y < by + bd + 0.25);
-}
-function segBlocked(sc: SceneId, x0: number, y0: number, x1: number, y1: number) {
-  for (let i = 1; i < 12; i++) { const k = i / 12; if (blocked(sc, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)) return true; }
-  return false;
-}
-// A short route that goes around furniture through a few open waypoints.
-function route(sc: SceneId, x0: number, y0: number, x1: number, y1: number): [number, number][] {
-  if (!segBlocked(sc, x0, y0, x1, y1)) return [[x1, y1]];
-  const ways: [number, number][] = [[4.3, 4.6], [4.6, 2.4], [2.2, 4.3], [6.2, 3.6], [3.2, 6.6], [6.8, 6.6], [1.4, 2.4]].filter(([a, b]) => !blocked(sc, a, b)) as [number, number][];
-  for (const w of ways) if (!segBlocked(sc, x0, y0, w[0], w[1]) && !segBlocked(sc, w[0], w[1], x1, y1)) return [w, [x1, y1]];
-  for (const a of ways) for (const b of ways) if (!segBlocked(sc, x0, y0, a[0], a[1]) && !segBlocked(sc, a[0], a[1], b[0], b[1]) && !segBlocked(sc, b[0], b[1], x1, y1)) return [a, b, [x1, y1]];
-  return [[x1, y1]];
-}
-
-type Eng = { av: Av; stats: Stats; seen: Set<string> };
-function stepAvatar(e: Eng, sc: SceneId, t: number, dt: number, hour: number) {
-  const av = e.av;
-  if (av.path.length) {
-    const [tx0, ty0] = av.path[0], dx = tx0 - av.x, dy = ty0 - av.y, dist = Math.hypot(dx, dy);
-    if (dist < 0.05) { av.path.shift(); }
-    else {
-      const step = Math.min(dist, SPEED * dt); av.x += (dx / dist) * step; av.y += (dy / dist) * step;
-      av.pose = 'walk'; av.back = dx + dy < 0; av.face = dx - dy >= 0 ? 1 : -1;
-      if (t > av.stepAt) { av.stepAt = t + 0.28; }
-    }
-    if (!av.path.length) {
-      const sp = av.spot ? SPOTS[sc][av.spot] : null;
-      if (sp) { av.x = sp.x; av.y = sp.y; av.pose = sp.pose; av.back = !!sp.back; if (sp.face) av.face = sp.face; }
-      else { av.pose = 'stand'; av.back = false; }
-      if (av.spot === 'center') { av.pose = 'wave'; }
-    }
-    return;
-  }
-  if (t < av.until) return;
-  const live = e.stats.live;
-  // at work, go back to the bench or the bar after wandering off
-  if (live && live.scene === sc) {
-    const [key, sp] = Object.entries(SPOTS[sc])[0];
-    if (av.spot !== key) { av.path = route(sc, av.x, av.y, sp.x, sp.y); av.spot = key; }
-    av.until = t + 6; return;
-  }
-  if (sc === 'garage') { av.until = t + 8; if (av.pose === 'wave') av.pose = 'stand'; return; }
-  if (sc !== 'home') return;
-  // at home, pick something to do
-  const opts = Object.entries(SPOTS.home).filter(([k, sp]) => (!sp.need || e.seen.has(sp.need)) && k !== av.spot);
-  const total = opts.reduce((a, [, sp]) => a + (sp.w ?? 1), 0);
-  let r = Math.random() * total, pick: [string, Spot] = opts[0];
-  for (const o of opts) { r -= o[1].w ?? 1; if (r <= 0) { pick = o; break; } }
-  const [key, sp] = pick;
-  av.spot = key; av.path = route(sc, av.x, av.y, sp.x, sp.y);
-  av.until = t + (key === 'desk' ? 14 + Math.random() * 10 : 6 + Math.random() * 6);
-  void hour;
-}
+/* ------------------------------------------------------------------ the 2D layer: bubbles, speech, Zzz, tachometer */
 
 const BUBBLE: Record<Bubble['kind'], { col: string; ring: string; txt: string }> = {
   cash: { col: '#FFC933', ring: '#E0A400', txt: '₪' }, xp: { col: '#19D3A2', ring: '#0E9C77', txt: 'XP' }, drink: { col: '#FF7AC6', ring: '#D84E9E', txt: '🍸' },
   idea: { col: '#4DA3FF', ring: '#2D7FD6', txt: '💡' }, heart: { col: '#FF5C5C', ring: '#D43A3A', txt: '♥' },
 };
-function drawBubbles(c: CanvasRenderingContext2D, e: { bubbles: Bubble[]; parts: Part[] }, t: number, u: number) {
+function drawBubbles(c: CanvasRenderingContext2D, e: { bubbles: Bubble[] }, t: number, u: number) {
   const R = Math.max(12, u * 0.62);
   e.bubbles = e.bubbles.filter(b => (b.popped ? t - b.popped < 0.25 : t - b.born < 3.2));
   for (const b of e.bubbles) {
@@ -706,6 +747,34 @@ function drawParts(c: CanvasRenderingContext2D, e: { parts: Part[] }, t: number,
   }
   c.globalAlpha = 1;
 }
+function drawZzz(c: CanvasRenderingContext2D, x: number, y: number, t: number) {
+  c.fillStyle = '#FFFFFF'; c.strokeStyle = '#2B1B6E'; c.lineWidth = 3; c.font = '900 22px Rubik_900Black, Rubik, sans-serif'; c.textAlign = 'center';
+  for (let i = 0; i < 3; i++) { const k = (t * 0.6 + i / 3) % 1; c.globalAlpha = 1 - k; const zx = x + 10 + k * 26, zy = y - 6 - k * 46; c.strokeText('z', zx, zy); c.fillText('z', zx, zy); }
+  c.globalAlpha = 1;
+}
+function drawTach(c: CanvasRenderingContext2D, W: number, H: number, rpm: number, on: boolean) {
+  const r = 58, x = isHe() ? W - r - 18 : r + 18, y = H - r - 18;
+  c.save();
+  c.fillStyle = 'rgba(18,14,40,0.88)'; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
+  c.lineWidth = 3; c.strokeStyle = '#2B1B6E'; c.stroke();
+  const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25, max = 7000;
+  for (let k = 0; k <= 7; k++) {
+    const a = a0 + ((a1 - a0) * k) / 7;
+    c.strokeStyle = k >= 6 ? '#ff5c5c' : '#ffffff'; c.lineWidth = 3;
+    c.beginPath(); c.moveTo(x + Math.cos(a) * (r - 6), y + Math.sin(a) * (r - 6)); c.lineTo(x + Math.cos(a) * (r - 15), y + Math.sin(a) * (r - 15)); c.stroke();
+    c.fillStyle = '#ffffff'; c.font = '700 10px Rubik, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(String(k), x + Math.cos(a) * (r - 25), y + Math.sin(a) * (r - 25));
+  }
+  c.strokeStyle = 'rgba(255,92,92,0.9)'; c.lineWidth = 5; c.beginPath(); c.arc(x, y, r - 9, a0 + ((a1 - a0) * 6) / 7, a1); c.stroke();
+  const a = a0 + (a1 - a0) * Math.min(1, rpm / max);
+  c.strokeStyle = '#ffc933'; c.lineWidth = 4; c.lineCap = 'round';
+  c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * (r - 12), y + Math.sin(a) * (r - 12)); c.stroke();
+  c.fillStyle = '#ffc933'; c.beginPath(); c.arc(x, y, 6, 0, 7); c.fill();
+  c.fillStyle = on ? '#19d3a2' : '#ffc933'; c.font = '900 12px Rubik_900Black, Rubik, sans-serif';
+  c.fillText(`${Math.round(rpm / 10) * 10}`, x, y + 26);
+  c.font = '700 9px Rubik, sans-serif'; c.fillStyle = '#c9c4ff'; c.fillText('RPM ×1000', x, y + 39);
+  c.restore();
+}
 function drawSpeech(c: CanvasRenderingContext2D, text: string, x: number, y: number, W: number, u: number, left: number) {
   const fs = Math.max(12, Math.min(15, u * 0.62));
   c.font = `700 ${fs}px Rubik_700Bold, Rubik, sans-serif`;
@@ -714,7 +783,7 @@ function drawSpeech(c: CanvasRenderingContext2D, text: string, x: number, y: num
   for (const w of words) { const n = cur ? `${cur} ${w}` : w; if (c.measureText(n).width > 190 && cur) { lns.push(cur); cur = w; } else cur = n; }
   if (cur) lns.push(cur);
   const bw = Math.max(...lns.map(l => c.measureText(l).width)) + 24, bh = lns.length * (fs + 4) + 16;
-  const bx = Math.max(8, Math.min(W - bw - 8, x - bw / 2)), by = y - bh - 12;
+  const bx = Math.max(8, Math.min(W - bw - 8, x - bw / 2)), by = Math.max(6, y - bh - 12);
   const a = Math.min(1, left / 0.3);
   c.save(); c.globalAlpha = a;
   c.fillStyle = 'rgba(20,10,60,0.25)'; rrPath(c, bx, by + 4, bw, bh, 14); c.fill();
@@ -729,4 +798,3 @@ function rrPath(c: CanvasRenderingContext2D, x: number, y: number, w: number, h:
   c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
 }
 export { levelFor };
-void WH; void RY;
