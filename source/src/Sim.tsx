@@ -21,17 +21,22 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d2';
+const BUILD = '3d3';
 const ASSETS = { kit: `kit.glb?v=${BUILD}`, people: `people.glb?v=${BUILD}` };
 let libP: Promise<WorldLib> | null = null;
+let libTry = 0;
 function worldLib(): Promise<WorldLib> {
   if (window.ClockWorld) return Promise.resolve(window.ClockWorld);
   libP ||= new Promise<WorldLib>((res, rej) => {
+    let why = '';
+    const onErr = (e: ErrorEvent) => { if (/world\.js/.test(e.filename || '')) why = `${e.message} (${e.lineno}:${e.colno})`; };
+    window.addEventListener('error', onErr);
     const s = document.createElement('script');
-    s.src = `world.js?v=${BUILD}`;
+    s.src = `world.js?v=${BUILD}${libTry++ ? `&r=${Date.now()}` : ''}`;
     s.async = true;
-    s.onload = () => (window.ClockWorld ? res(window.ClockWorld) : rej(new Error('world')));
-    s.onerror = () => { libP = null; rej(new Error('world')); };
+    const fail = (m: string) => { window.removeEventListener('error', onErr); libP = null; s.remove(); rej(new Error(m)); };
+    s.onload = () => { window.removeEventListener('error', onErr); if (window.ClockWorld) res(window.ClockWorld); else fail('init ' + (why || 'no ClockWorld')); };
+    s.onerror = () => fail('download failed');
     document.head.appendChild(s);
   });
   return libP;
@@ -284,16 +289,18 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   useEffect(() => { setSfx(s.settings.music); world.current?.setMuted(!s.settings.music); }, [s.settings.music]);
 
   // create the 3D world; if the full-quality world fails, rebuild it on a fresh canvas in a lighter mode
-  // a phone that could not run full quality once starts in the lighter mode next time
-  const lowRef = useRef((() => { try { return localStorage.getItem('world.low') === '1'; } catch { return false; } })());
+  // quality steps: 0 full, 1 light, 2 safe. A phone that needed a lighter step starts there next time.
+  const tierRef = useRef((() => { try { return Math.min(2, Number(localStorage.getItem('world.tier') || 0)); } catch { return 0; } })());
+  const tries = useRef<string[]>([]);
   useEffect(() => {
     if (!WEB || !glRef.current || !size.w) return;
     let dead = false;
     let made: World3D | null = null;
+    const tier = tierRef.current;
     setLoad('loading');
     (async () => {
       const lib = await worldLib().catch((e) => { throw new Error('world.js: ' + (e?.message || e)); });
-      const w = await lib.World3D.create(glRef.current!, look, ASSETS, { dark: isDark(), low: lowRef.current });
+      const w = await lib.World3D.create(glRef.current!, look, ASSETS, { dark: isDark(), low: tier === 1, safe: tier === 2 });
       made = w;
       if (dead) { w.dispose(); return; }
       w.resize(size.w, size.h);
@@ -312,8 +319,10 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
       try { localStorage.setItem('world.err', msg); } catch { /* ignore */ }
       if (made) made.dispose();
       world.current = null;
-      if (!lowRef.current) { lowRef.current = true; try { localStorage.setItem('world.low', '1'); } catch { /* ignore */ } setGen(g => g + 1); return; }
-      setWhy(msg.slice(0, 160));
+      tries.current.push(`${tier}: ${msg.slice(0, 140)}`);
+      if (tier < 2) { tierRef.current = tier + 1; try { localStorage.setItem('world.tier', String(tier + 1)); } catch { /* ignore */ } setGen(g => g + 1); return; }
+      setWhy(`v${BUILD} · ${navigator.userAgent.match(/OS [\d_]+/)?.[0] ?? ''}\n${tries.current.join('\n')}`);
+      tries.current = [];
       setLoad('error');
     });
     return () => { dead = true; };
@@ -360,7 +369,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
 
   function onWorldEvent(ev: WorldEvent) {
     const w = world.current; if (!w) return;
-    if (ev.type === 'error') { setWhy(ev.message.slice(0, 160)); setLoad('error'); try { localStorage.setItem('world.err', ev.message); } catch { /* ignore */ } return; }
+    if (ev.type === 'error') { setWhy(`v${BUILD} · ${ev.message.slice(0, 160)}`); setLoad('error'); try { localStorage.setItem('world.err', ev.message); } catch { /* ignore */ } return; }
     if (ev.type === 'lost') { setWhy(tx('The phone paused the 3D view to save memory.', 'הטלפון השהה את התצוגה כדי לחסוך בזיכרון.')); setLoad('error'); return; }
     if (ev.type === 'restored') { setLoad('ready'); return; }
     if (ev.type === 'engine') { setEngine(ev.state); if (ev.state === 'running') showToast(tx('Vroom! Black Ford Focus Sport, 2012, 1.6 🏁', 'ברררום! פורד פוקוס ספורט שחורה, 2012, 1.6 🏁')); return; }
@@ -550,7 +559,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
                 {load === 'error' && (
                   <>
                     <Text selectable style={{ fontFamily: F.medium, fontSize: 12, color: C.soft, textAlign: 'center', marginTop: 6 }}>{why}</Text>
-                    <Pressable onPress={() => { sfx.tap(); world.current?.dispose(); world.current = null; setWhy(''); setGen(g => g + 1); }} accessibilityRole="button"
+                    <Pressable onPress={() => { sfx.tap(); world.current?.dispose(); world.current = null; setWhy(''); tierRef.current = 0; try { localStorage.removeItem('world.tier'); } catch { /* ignore */ } setGen(g => g + 1); }} accessibilityRole="button"
                       style={{ marginTop: 12, backgroundColor: C.mint, borderRadius: 999, paddingVertical: 9, paddingHorizontal: 18, borderWidth: 2.5, borderColor: C.line }}>
                       <Text style={{ fontFamily: F.black, fontSize: 15, color: C.onBright }}>{tx('Try again', 'נסה שוב')}</Text>
                     </Pressable>

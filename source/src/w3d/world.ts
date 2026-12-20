@@ -135,7 +135,7 @@ export class World3D {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(30, 1, 0.3, 200);
-  composer: EffectComposer;
+  composer: EffectComposer | null = null;
   ao: N8AOPass | null = null;
   house!: House;
   avatar!: Human;
@@ -185,12 +185,13 @@ export class World3D {
   stand() { this.leaveActivity(); this.activity = 'idle'; this.avatar.play('Idle_Calm', 0.35); }
   private lowQ = false;
   setLow(low: boolean) {
-    if (low === this.lowQ) return;
+    if (low === this.lowQ || !this.composer) return;
     this.lowQ = low;
-    this.composer.passes.slice().forEach((p) => this.composer.removePass(p));
-    if (!low && this.ao) this.composer.addPass(this.ao);
-    else this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(new OutputPass());
+    const c = this.composer;
+    c.passes.slice().forEach((p) => c.removePass(p));
+    if (!low && this.ao) c.addPass(this.ao);
+    else c.addPass(new RenderPass(this.scene, this.camera));
+    c.addPass(new OutputPass());
     this.renderer.setPixelRatio(low ? 1.25 : Math.min(2, window.devicePixelRatio || 1));
     this.resize(this.w, this.h);
   }
@@ -202,29 +203,33 @@ export class World3D {
   // run fn after `sec` of world time (so it follows the game clock, pauses with it)
   private after(sec: number, fn: () => void) { this.timers.push({ at: this.t + sec, fn }); }
 
-  constructor(public canvas: HTMLCanvasElement, private kit: Kit, private people: Sources, look: HumanLook, opts: { dark?: boolean; low?: boolean } = {}) {
+  constructor(public canvas: HTMLCanvasElement, private kit: Kit, private people: Sources, look: HumanLook, opts: { dark?: boolean; low?: boolean; safe?: boolean } = {}) {
     try {
-      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+      // with post-processing the canvas only shows the finished picture, so it needs no multisample buffer of its own (saves phone memory)
+      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !!opts.safe, powerPreference: 'high-performance' });
     } catch (e) {
       throw new Error('webgl: ' + ((e as Error)?.message || e));
     }
     canvas.addEventListener('webglcontextlost', (ev) => { ev.preventDefault(); this.stop(); if (!this.disposed) this.onEvent?.({ type: 'lost' }); });
     canvas.addEventListener('webglcontextrestored', () => { if (this.disposed) return; this.onEvent?.({ type: 'restored' }); this.start(); });
-    this.lowQ = !!opts.low;
-    this.renderer.setPixelRatio(opts.low ? 1.25 : Math.min(2, window.devicePixelRatio || 1));
-    this.renderer.shadowMap.enabled = true;
+    this.lowQ = !!opts.low || !!opts.safe;
+    this.renderer.setPixelRatio(opts.safe ? 1 : opts.low ? 1.25 : Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.shadowMap.enabled = !opts.safe;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    const pm = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.35;
+    if (!opts.safe) {
+      const pm = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environmentIntensity = 0.35;
+      pm.dispose();
+    }
     this.bg.set(opts.dark ? '#120d33' : '#ede7ff');
     this.scene.background = this.bg;
-    this.hemi = new THREE.HemisphereLight('#fff6ea', '#9c8fb5', 0.7);
+    this.hemi = new THREE.HemisphereLight('#fff6ea', '#9c8fb5', opts.safe ? 1.5 : 0.7);
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight('#fff1dc', 2.6);
-    this.sun.castShadow = true;
+    this.sun.castShadow = !opts.safe;
     const sm = opts.low || IOS ? 1024 : 2048;
     this.sun.shadow.mapSize.set(sm, sm);
     this.sun.shadow.bias = -0.0004;
@@ -276,18 +281,22 @@ export class World3D {
     g.fillRect(0, 0, 64, 64);
     this.puffMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(pc), transparent: true, depthWrite: false });
 
-    this.composer = new EffectComposer(this.renderer);
-    if (!opts.low) {
-      this.ao = new N8AOPass(this.scene, this.camera, 2, 2);
-      Object.assign(this.ao.configuration, { aoRadius: 0.5, distanceFalloff: 0.5, intensity: 2.6, halfRes: true, aoSamples: 12, denoiseSamples: 6, gammaCorrection: false });
-      this.composer.addPass(this.ao);
-    } else this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(new OutputPass());
+    // safe mode skips post-processing and draws straight to the screen
+    if (!opts.safe) {
+      const c = new EffectComposer(this.renderer);
+      if (!opts.low) {
+        this.ao = new N8AOPass(this.scene, this.camera, 2, 2);
+        Object.assign(this.ao.configuration, { aoRadius: 0.5, distanceFalloff: 0.5, intensity: 2.6, halfRes: true, aoSamples: 12, denoiseSamples: 6, gammaCorrection: false });
+        c.addPass(this.ao);
+      } else c.addPass(new RenderPass(this.scene, this.camera));
+      c.addPass(new OutputPass());
+      this.composer = c;
+    }
     this.engine.onState = (s) => this.onEvent?.({ type: 'engine', state: s });
     this.applyTime();
   }
 
-  static async create(canvas: HTMLCanvasElement, look: HumanLook, urls: { kit: string; people: string }, opts: { dark?: boolean; low?: boolean } = {}) {
+  static async create(canvas: HTMLCanvasElement, look: HumanLook, urls: { kit: string; people: string }, opts: { dark?: boolean; low?: boolean; safe?: boolean } = {}) {
     const [kit, people] = await preload(urls.kit, urls.people);
     try {
       return new World3D(canvas, kit, people, look, opts);
@@ -300,7 +309,7 @@ export class World3D {
     this.w = w;
     this.h = h;
     this.renderer.setSize(w, h, false);
-    this.composer.setSize(w, h);
+    this.composer?.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -559,7 +568,7 @@ export class World3D {
       this.last = now;
       try {
         this.step(dt);
-        this.composer.render(dt);
+        if (this.composer) this.composer.render(dt); else this.renderer.render(this.scene, this.camera);
       } catch (e) {
         // never die silently: stop and tell the screen what broke
         this.onEvent?.({ type: 'error', message: 'frame: ' + ((e as Error)?.message || e) });
@@ -711,7 +720,7 @@ export class World3D {
       m.dispose();
     });
     this.scene.environment?.dispose();
-    this.composer.dispose();
+    this.composer?.dispose();
     this.renderer.dispose();
     // hand the graphics memory back to the phone right away instead of waiting for garbage collection
     this.renderer.forceContextLoss();
