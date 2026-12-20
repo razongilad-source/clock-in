@@ -22,7 +22,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d9';
+const BUILD = '3d10';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
@@ -422,7 +422,9 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
       case 'desk': case 'monitor': case 'wallscreen': if (home) w.doAt('desk', 'type'); break;
       case 'bed': if (home) w.doAt('sleep', 'sleep'); break;
       case 'fridge': if (home) w.doAt('fridge', 'fridge'); break;
-      case 'sink': if (home) w.doAt('kitchen', 'cook'); break;
+      case 'sink': case 'stove': if (home) w.doAt('kitchen', 'cook'); break;
+      case 'eat': if (home) w.doAt('eat', 'eat'); break;
+      case 'cat': w.petCat(); sfx.meow(); showToast(tx('Mitzi purrs 🐾', 'מיצי מגרגרת 🐾')); return;
       case 'wardrobe': if (home) { w.doAt('wardrobe', 'wardrobe'); setTimeout(() => onEdit('top'), 2600); } break;
       case 'aquarium': case 'plant': sfx.splash(); burst(head.x, head.y + 60, 'drop', 12); break;
       case 'piggy': sfx.coin(); burst(head.x, head.y + 40, 'coin', 12); showToast(tx(`Saved so far: ${M(stats.saved)} 🐷`, `נחסך עד עכשיו: ${M(stats.saved)} 🐷`)); return;
@@ -444,8 +446,16 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
         g.fillText('PASS ✓', W / 2, H * 0.42);
         g.font = `700 ${Math.round(H * 0.11)}px sans-serif`; g.fillStyle = '#b2f2bb';
         g.fillText(`${128}/${128} · #${1000 + n}`, W / 2, H * 0.68);
+      } else if (c.w === 512 && c.h === 288 && sc.indexOf(c) === 0 && world.current?.activity !== 'tv') {
+        // TV: off unless he is watching it (a dark glass with a soft reflection)
+        if (c.ctx.canvas.dataset.off === '1') continue;
+        const gr = g.createLinearGradient(0, 0, W, H); gr.addColorStop(0, '#1d1b26'); gr.addColorStop(0.55, '#121119'); gr.addColorStop(1, '#0b0a10');
+        g.fillStyle = gr; g.fillRect(0, 0, W, H);
+        g.fillStyle = 'rgba(255,255,255,0.05)'; g.beginPath(); g.moveTo(W * 0.1, 0); g.lineTo(W * 0.38, 0); g.lineTo(W * 0.16, H); g.lineTo(-W * 0.12, H); g.fill();
+        c.ctx.canvas.dataset.off = '1';
       } else if (c.w === 512 && c.h === 288 && sc.indexOf(c) === 0) {
         // TV: a little side-scrolling game
+        c.ctx.canvas.dataset.off = '0';
         const gr = g.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, '#3b2a8f'); gr.addColorStop(1, '#ff7a59');
         g.fillStyle = gr; g.fillRect(0, 0, W, H);
         g.fillStyle = '#ffd34d'; g.beginPath(); g.arc(W * 0.75, H * 0.35, 34, 0, 7); g.fill();

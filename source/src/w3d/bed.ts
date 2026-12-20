@@ -1,0 +1,216 @@
+// The quilt: one cloth surface over the bed. Its top edge moves (made bed, turned back, pulled up to his chest),
+// and while he lies in bed it drapes over his body: the body becomes a height field that is widened the way
+// falling cloth spreads (a cone around every high point), so it covers him instead of floating above the bed.
+// Cheap enough for the iPhone: ~1,600 vertices, rebuilt only while something moves.
+import * as THREE from 'three';
+import type { BedInfo } from './house';
+
+const NU = 46, NV = 36;
+const HANG = 0.25; // how far it falls over the sides and the foot end
+const R = 0.05; // radius of the rounded edge where it goes over the mattress
+const TH = 0.042; // quilt height above the sheet (a thick duvet)
+const CELL = 0.04;
+
+function stitchTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, 128, 128);
+  // quilted diamonds: soft shadowed seams with a stitched line on top
+  g.strokeStyle = 'rgba(40,50,90,0.16)';
+  g.lineWidth = 7;
+  const lines = () => { g.beginPath(); g.moveTo(-64, 0); g.lineTo(64, 128); g.moveTo(0, 0); g.lineTo(128, 128); g.moveTo(64, 0); g.lineTo(192, 128); g.moveTo(-64, 128); g.lineTo(64, 0); g.moveTo(0, 128); g.lineTo(128, 0); g.moveTo(64, 128); g.lineTo(192, 0); g.stroke(); };
+  lines();
+  g.strokeStyle = 'rgba(255,255,255,0.55)';
+  g.lineWidth = 1.5;
+  g.setLineDash([5, 4]);
+  lines();
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+export class Quilt {
+  mesh: THREE.Mesh;
+  private geo = new THREE.BufferGeometry();
+  private pos: Float32Array;
+  private col: Float32Array;
+  top: number; // world z of the top edge now
+  private topT: number;
+  private roll = 0.03; // height of the turned-down sheet at the top edge
+  private rollT = 0.03;
+  private field: Float32Array | null = null; // drape height (world y) per cell over the bed
+  private fnx: number;
+  private fnz: number;
+  private dirty = true;
+  private quiltColor = new THREE.Color('#7fb2ea');
+  private sheetColor = new THREE.Color('#f7f4ee');
+
+  constructor(private b: BedInfo, top: number) {
+    this.top = this.topT = top;
+    const n = (NU + 1) * (NV + 1);
+    this.pos = new Float32Array(n * 3);
+    this.col = new Float32Array(n * 3);
+    const uv = new Float32Array(n * 2);
+    const idx: number[] = [];
+    for (let v = 0; v < NV; v++) for (let u = 0; u < NU; u++) {
+      const a = v * (NU + 1) + u, c = a + NU + 1;
+      idx.push(a, c, a + 1, a + 1, c, c + 1);
+    }
+    this.geo.setIndex(idx);
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    this.geo.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
+    this.geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, side: THREE.DoubleSide, map: stitchTexture() });
+    this.mesh = new THREE.Mesh(this.geo, m);
+    this.mesh.castShadow = this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+    this.fnx = Math.ceil((b.x1 - b.x0) / CELL) + 1;
+    this.fnz = Math.ceil((b.z1 - b.z0) / CELL) + 1;
+    this.rebuild();
+  }
+
+  /** where the top edge should go, and how big the folded-down sheet is */
+  setTop(z: number, roll = 0.03) { this.topT = z; this.rollT = roll; }
+
+  /** drape over a body (world points of its skin) or lie flat (null) */
+  drape(points: ArrayLike<number> | null) {
+    if (!points) { this.field = null; this.dirty = true; return; }
+    const { x0, z0, top } = this.b, nx = this.fnx, nz = this.fnz;
+    const raw = new Float32Array(nx * nz).fill(-1);
+    for (let i = 0; i < points.length; i += 3) {
+      const ix = Math.round((points[i] - x0) / CELL), iz = Math.round((points[i + 2] - z0) / CELL);
+      if (ix < 0 || iz < 0 || ix >= nx || iz >= nz) continue;
+      const k = iz * nx + ix;
+      if (points[i + 1] > raw[k]) raw[k] = points[i + 1];
+    }
+    // cloth falls away from every high point at about 50 degrees: a cone dilation, then one soft blur
+    const RC = 6, slope = 1.2 * CELL;
+    const dil = new Float32Array(nx * nz).fill(top);
+    for (let z = 0; z < nz; z++) for (let x = 0; x < nx; x++) {
+      let best = top;
+      for (let dz = -RC; dz <= RC; dz++) {
+        const zz = z + dz;
+        if (zz < 0 || zz >= nz) continue;
+        for (let dx = -RC; dx <= RC; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= nx) continue;
+          const h = raw[zz * nx + xx];
+          if (h < 0) continue;
+          const v = h - Math.sqrt(dx * dx + dz * dz) * slope;
+          if (v > best) best = v;
+        }
+      }
+      dil[z * nx + x] = best;
+    }
+    const out = new Float32Array(nx * nz);
+    for (let z = 0; z < nz; z++) for (let x = 0; x < nx; x++) {
+      let s = 0, c = 0;
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        const zz = z + dz, xx = x + dx;
+        if (zz < 0 || zz >= nz || xx < 0 || xx >= nx) continue;
+        s += dil[zz * nx + xx]; c++;
+      }
+      out[z * nx + x] = s / c;
+    }
+    this.field = out;
+    this.dirty = true;
+  }
+
+  private height(x: number, z: number) {
+    const { x0, z0, top } = this.b;
+    let h = top + TH;
+    if (this.field) {
+      const fx = THREE.MathUtils.clamp((x - x0) / CELL, 0, this.fnx - 1.001), fz = THREE.MathUtils.clamp((z - z0) / CELL, 0, this.fnz - 1.001);
+      const ix = Math.floor(fx), iz = Math.floor(fz), tx = fx - ix, tz = fz - iz, nx = this.fnx, F = this.field;
+      const a = F[iz * nx + ix], b = F[iz * nx + ix + 1], c = F[(iz + 1) * nx + ix], d = F[(iz + 1) * nx + ix + 1];
+      const f = (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+      h = Math.max(h, f + 0.028);
+    }
+    return h;
+  }
+
+  /** ease the edge toward its target; returns true while moving */
+  update(dt: number) {
+    const k = 1 - Math.exp(-dt * 5);
+    const moving = Math.abs(this.topT - this.top) > 0.002 || Math.abs(this.rollT - this.roll) > 0.001;
+    if (moving) { this.top += (this.topT - this.top) * k; this.roll += (this.rollT - this.roll) * k; this.dirty = true; }
+    if (this.dirty) this.rebuild();
+    return moving;
+  }
+
+  private rebuild() {
+    this.dirty = false;
+    const { x0, x1, z1 } = this.b, W = x1 - x0;
+    const len = z1 - this.top + HANG, span = W + 2 * HANG;
+    const over = (d: number) => {
+      // a rounded edge: first a quarter circle of radius R, then straight down
+      if (d <= 0) return [0, 0];
+      const arc = (R * Math.PI) / 2;
+      if (d < arc) { const a = d / R; return [R * Math.sin(a), R * (1 - Math.cos(a))]; }
+      return [R, R + (d - arc)];
+    };
+    const uv = this.geo.attributes.uv as THREE.BufferAttribute;
+    const ROLL = 0.17;
+    for (let v = 0; v <= NV; v++) {
+      // rows bunch up near the top edge so the folded sheet is smooth
+      const t = v / NV, along = len * (t * t * 0.35 + t * 0.65);
+      const a = this.top + along;
+      for (let u = 0; u <= NU; u++) {
+        const c = -HANG + (u / NU) * span;
+        let x = x0 + c, z = a, down = 0;
+        if (c < 0) { const [o, dn] = over(-c); x = x0 - o; down = dn; }
+        else if (c > W) { const [o, dn] = over(c - W); x = x1 + o; down = dn; }
+        if (a > z1) { const [o, dn] = over(a - z1); z = z1 + o; down = Math.max(down, dn); }
+        let y = this.height(THREE.MathUtils.clamp(x, x0, x1), Math.min(z, z1)) - down;
+        // the turned-down sheet: a soft roll along the top edge, its very edge tucked a little lower
+        const r = along / ROLL;
+        if (r < 1) y += this.roll * Math.sin(Math.PI * Math.min(1, r * 1.15)) - (v === 0 ? 0.012 : 0);
+        const i = v * (NU + 1) + u;
+        this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
+        const cc = r < 1 ? this.sheetColor : this.quiltColor;
+        this.col[i * 3] = cc.r; this.col[i * 3 + 1] = cc.g; this.col[i * 3 + 2] = cc.b;
+        uv.setXY(i, x * 1.7, z * 1.7);
+      }
+    }
+    (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    uv.needsUpdate = true;
+    this.geo.computeVertexNormals();
+    this.geo.computeBoundingSphere();
+  }
+
+  dispose() {
+    this.geo.dispose();
+    const m = this.mesh.material as THREE.MeshStandardMaterial;
+    m.map?.dispose();
+    m.dispose();
+  }
+}
+
+// The pillow under his head gives way: vertices near the head sink with a smooth falloff (and spring back).
+export function dentPillow(p: THREE.Mesh, headWorld: THREE.Vector3 | null, depth = 0.045, radius = 0.2) {
+  const geo = p.geometry as THREE.BufferGeometry;
+  const rest = geo.userData.rest as Float32Array | undefined;
+  if (!rest) return;
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const arr = pos.array as Float32Array;
+  if (!headWorld) { arr.set(rest); }
+  else {
+    const local = p.worldToLocal(headWorld.clone());
+    for (let i = 0; i < pos.count; i++) {
+      const x = rest[i * 3], y = rest[i * 3 + 1], z = rest[i * 3 + 2];
+      const d = Math.hypot(x - local.x, z - local.z) / radius;
+      const f = d < 1 ? (1 - d * d) * (1 - d * d) : 0;
+      // the top sinks most; the underside stays on the sheet
+      const k = THREE.MathUtils.clamp((y + 0.04) / 0.12, 0, 1);
+      arr[i * 3] = x; arr[i * 3 + 1] = y - depth * f * k; arr[i * 3 + 2] = z;
+    }
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+}

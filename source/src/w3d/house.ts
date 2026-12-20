@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { Kit, KK } from './kit';
 import { woodFloor, plaster, concrete, oilStain, panelling, windowView, blob } from './tex';
-import { rbox, box, cyl, mat, panel, CanvasTex, texMat, FONT } from './core';
+import { rbox, box, cyl, sph, mat, panel, CanvasTex, texMat, FONT } from './core';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 export const AW = 11.5; // apartment width
 export const GW = 7; // garage width
@@ -13,7 +14,8 @@ export const TW = GX + GW; // total width
 export const D = 5.5; // depth
 export const WALL = 2.75; // wall height
 
-export type Spot = { x: number; z: number; face: number; y?: number; pose?: string };
+// seat: furniture that is pulled out before sitting and scooted in after (desk chair, stool); pull: how far
+export type Spot = { x: number; z: number; face: number; y?: number; pose?: string; seat?: THREE.Object3D; pull?: number };
 export type House = {
   root: THREE.Group;
   spots: Record<string, Spot>;
@@ -26,7 +28,16 @@ export type House = {
   blocks: { x0: number; x1: number; z0: number; z1: number }[];
   setUnlocked: (ids: Set<string>) => void;
   wallscreen: CanvasTex;
+  bed: BedInfo;
+  door: THREE.Object3D; // the leaf between the apartment and the garage (swings into the apartment)
+  setRoll: (open: number) => void; // the garage roll-up door, 0 closed .. 1 fully up
+  stove: Stove;
+  unlockBlocks: () => { x0: number; x1: number; z0: number; z1: number }[];
 };
+// the range: the pan (its handle points at the cook), the food in it and the glowing burner under it
+export type Stove = { pan: THREE.Group; food: THREE.Mesh; burner: THREE.Mesh; handle: THREE.Object3D };
+// the bed in world coordinates: frame edges, mattress top, and the two pillows (the head dents the right one)
+export type BedInfo = { x0: number; x1: number; z0: number; z1: number; top: number; pillows: THREE.Mesh[] };
 
 // Re-centre a kit piece so its footprint is centred on x/z and its base sits on y = 0.
 export function fit<O extends THREE.Object3D>(o: O): O {
@@ -50,6 +61,109 @@ export function at<O extends THREE.Object3D>(parent: THREE.Object3D, o: O, x: nu
   o.rotation.y = (rotDeg * Math.PI) / 180;
   parent.add(o);
   return o;
+}
+
+// A real double bed (the kit's was child-sized next to the avatar, with its blanket and pillows baked in): an oak
+// frame, a 24 cm mattress with its top at 52 cm, an upholstered channel headboard and two soft pillows. The quilt
+// belongs to the world, which drapes it over him when he sleeps.
+function buildBed(cx: number) {
+  const g = new THREE.Group();
+  const W = 1.74, L = 2.2, TOP = 0.52, Z0 = 0.13;
+  const oak = mat('#b98a5e', { rough: 0.5 });
+  const sheet = mat('#f6f3ee', { rough: 0.95 });
+  const uph = mat('#4f5f96', { rough: 0.88 });
+  g.add(rbox(W + 0.12, 1.1, 0.06, oak, 0.02, { y: 0.16, z: 0.035 }));
+  const ch = 5, cw = (W + 0.06) / ch;
+  for (let i = 0; i < ch; i++) g.add(rbox(cw - 0.012, 0.86, 0.07, uph, 0.03, { x: -((W + 0.06) / 2) + cw * (i + 0.5), y: 0.36, z: 0.095 }));
+  g.add(rbox(W + 0.08, 0.17, L + 0.03, oak, 0.03, { y: 0.11, z: Z0 + L / 2 }));
+  for (const sx of [-1, 1]) for (const z of [Z0 + 0.06, Z0 + L - 0.06]) g.add(cyl(0.035, 0.03, 0.11, oak, { x: sx * (W / 2 - 0.02), z }, 10));
+  g.add(rbox(W, 0.25, L - 0.02, sheet, 0.07, { y: TOP - 0.25, z: Z0 + L / 2 }));
+  const pillows: THREE.Mesh[] = [];
+  for (const sx of [-1, 1]) {
+    const geo = new RoundedBoxGeometry(0.66, 0.13, 0.42, 4, 0.06);
+    const p = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i) / 0.33, z = p.getZ(i) / 0.21;
+      const y = p.getY(i); // a puffy top that thins to the seams, and a flat underside resting on the sheet
+      p.setY(i, y > 0 ? y * (1 - 0.42 * x * x * x * x) * (1 - 0.3 * z * z * z * z) : y * 0.45);
+    }
+    geo.computeVertexNormals();
+    geo.userData.rest = Float32Array.from(p.array as Float32Array);
+    const pm = new THREE.Mesh(geo, mat(sx < 0 ? '#ffffff' : '#fbf8f2', { rough: 0.92 }));
+    pm.position.set(sx * 0.43, TOP + 0.026, 0.42);
+    pm.castShadow = pm.receiveShadow = true;
+    g.add(pm);
+    pillows.push(pm);
+  }
+  g.position.x = cx;
+  g.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  return { g, info: { x0: cx - W / 2, x1: cx + W / 2, z0: Z0, z1: Z0 + L, top: TOP, pillows } as BedInfo };
+}
+
+// A range at counter height: oven with a window, a black glass cooktop with four rings, knobs, and a pan on the
+// front-left ring (handle toward the cook) holding the food. Built facing +z, 0.76 wide, cooktop at 0.91.
+function buildRange() {
+  const g = new THREE.Group();
+  const steel = mat('#d9dce3', { rough: 0.3, metal: 0.7 });
+  const dark = mat('#1d1c24', { rough: 0.15, metal: 0.2 });
+  const glass = mat('#2c2a3a', { rough: 0.1, metal: 0.3, opacity: 0.85 });
+  g.add(rbox(0.76, 0.86, 0.6, steel, 0.02));
+  g.add(rbox(0.76, 0.04, 0.6, dark, 0.01, { y: 0.87 }));
+  g.add(rbox(0.58, 0.38, 0.02, glass, 0.03, { y: 0.24, z: 0.3 }));
+  g.add(rbox(0.52, 0.03, 0.03, steel, 0.012, { y: 0.66, z: 0.33 })); // oven handle
+  g.add(rbox(0.76, 0.1, 0.03, dark, 0.01, { y: 0.74, z: 0.3 })); // control strip
+  for (let i = 0; i < 4; i++) g.add(cyl(0.02, 0.02, 0.025, steel, { x: -0.255 + i * 0.17, y: 0.79, z: 0.32, rx: Math.PI / 2 }, 14));
+  const ringM = mat('#55525e', { rough: 0.4, metal: 0.5 });
+  let burner: THREE.Mesh | null = null;
+  for (const [x, z] of [[-0.18, 0.12], [0.18, 0.12], [-0.18, -0.14], [0.18, -0.14]]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.006, 6, 32), ringM);
+    ring.rotation.x = Math.PI / 2; ring.position.set(x, 0.912, z); g.add(ring);
+    if (!burner) {
+      // the front-left ring glows while he cooks
+      burner = new THREE.Mesh(new THREE.CircleGeometry(0.07, 32), new THREE.MeshStandardMaterial({ color: '#3a1410', emissive: '#ff3b1a', emissiveIntensity: 0, roughness: 0.6 }));
+      burner.rotation.x = -Math.PI / 2; burner.position.set(x, 0.911, z); g.add(burner);
+    }
+  }
+  // the pan: a dark body, a lighter rim and a long handle pointing out toward the cook (+z, a little to +x)
+  const pan = new THREE.Group();
+  const panM = mat('#2b2a31', { rough: 0.35, metal: 0.6 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.11, 0.05, 28, 1, true), panM); body.position.y = 0.025; pan.add(body);
+  const bottom = new THREE.Mesh(new THREE.CircleGeometry(0.11, 28), panM); bottom.rotation.x = -Math.PI / 2; bottom.position.y = 0.002; pan.add(bottom);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.006, 6, 28), mat('#6b6a73', { rough: 0.3, metal: 0.8 })); rim.rotation.x = Math.PI / 2; rim.position.y = 0.05; pan.add(rim);
+  const handle = new THREE.Group();
+  handle.add(rbox(0.032, 0.022, 0.2, mat('#1a1920', { rough: 0.6 }), 0.01, { y: -0.011, z: 0.1 }));
+  handle.position.set(0, 0.045, 0.13); handle.rotation.set(0.18, 0.5, 0); pan.add(handle);
+  const grip = new THREE.Object3D(); grip.position.set(0, 0.0, 0.17); handle.add(grip); // where the hand holds it
+  const food = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.08, 0.025, 20), mat('#7a3f22', { rough: 0.7 }));
+  food.position.y = 0.018; food.visible = false; pan.add(food);
+  pan.position.set(-0.18, 0.915, 0.12);
+  g.add(pan);
+  g.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  return { g, stove: { pan, food, burner: burner!, handle: grip } as Stove };
+}
+
+// A task chair built around the avatar: seat at 49 cm, the backrest where his back really is, a gas lift and
+// five casters. Built facing +z (the backrest at -z).
+function officeChair() {
+  const g = new THREE.Group();
+  const fab = mat('#3b3650', { rough: 0.85 });
+  const fab2 = mat('#4a4463', { rough: 0.9 });
+  const metal = mat('#2a2833', { rough: 0.35, metal: 0.6 });
+  const chrome = mat('#c9ccd6', { rough: 0.2, metal: 0.9 });
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.3;
+    g.add(rbox(0.05, 0.035, 0.3, metal, 0.012, { x: Math.sin(a) * 0.15, y: 0.05, z: Math.cos(a) * 0.15, ry: a }));
+    g.add(sph(0.03, metal, { x: Math.sin(a) * 0.29, y: 0.03, z: Math.cos(a) * 0.29 }, 10, 8));
+  }
+  g.add(cyl(0.045, 0.05, 0.05, metal, { y: 0.04 }, 14));
+  g.add(cyl(0.04, 0.04, 0.14, metal, { y: 0.08 }, 14));
+  g.add(cyl(0.022, 0.022, 0.18, chrome, { y: 0.2 }, 12));
+  g.add(rbox(0.2, 0.035, 0.2, metal, 0.01, { y: 0.37 }));
+  g.add(rbox(0.5, 0.085, 0.48, fab, 0.035, { y: 0.405, z: 0.03 }));
+  g.add(rbox(0.05, 0.035, 0.22, metal, 0.01, { y: 0.375, z: -0.2 }));
+  g.add(rbox(0.05, 0.36, 0.03, metal, 0.01, { y: 0.39, z: -0.305 }));
+  g.add(rbox(0.46, 0.46, 0.07, fab2, 0.03, { y: 0.6, z: -0.285 }));
+  return g;
 }
 
 const SECTION = '#3b3552'; // colour of the cut edges
@@ -197,10 +311,12 @@ export function buildHouse(kit: Kit): House {
   addWindow(winGar, null);
 
   // ---------- bedroom ----------
-  const bed = at(root, piece(kit, 'bed'), 1.8, 0, 1.06, 0);
+  const { g: bed, info: bedInfo } = buildBed(1.8);
+  root.add(bed);
   bed.userData.id = 'bed';
-  blocks.push({ x0: 0.7, x1: 2.9, z0: 0, z1: 2.15 });
-  spots.sleep = { x: 1.8, y: 0.55, z: 1.15, face: 0, pose: 'sleep' };
+  blocks.push({ x0: 0.88, x1: 2.72, z0: 0, z1: 2.4 });
+  // x/z: where his head rests (the right pillow, his side of the double bed); y: the mattress top
+  spots.sleep = { x: 1.8 + 0.43, y: bedInfo.top, z: 0.45, face: 0, pose: 'sleep' };
   const nightstand = (x: number) => {
     at(root, piece(kit, 'cabsmall', KK * 0.7), x, 0, 0.27, 0);
     at(root, piece(kit, 'lamptable', KK * 0.48), x, 0.48, 0.28, 0);
@@ -241,14 +357,20 @@ export function buildHouse(kit: Kit): House {
   at(root, tvG, 5.4, 1.08, 0.05);
   at(root, piece(kit, 'books', KK * 0.45), 4.95, 0.62, 0.3, 0);
   at(root, piece(kit, 'cactussmall', KK * 0.7), 5.95, 0.62, 0.3, 0);
-  const couch = at(root, piece(kit, 'couch', KK * 0.92), 5.4, 0, 4.25, 180);
+  // the sofa stands on tapered walnut legs, which lifts the seat to 49 cm: a real sofa's height, so he sits on
+  // the cushion instead of hovering above it
+  const LIFT = 0.18;
+  const couch = at(root, piece(kit, 'couch', KK * 0.92), 5.4, LIFT, 4.25, 180);
   couch.userData.id = 'couch';
+  const legM = mat('#5b3a29', { rough: 0.42 });
+  for (const sx of [-0.82, 0.82]) for (const sz of [-0.38, 0.38]) root.add(cyl(0.03, 0.017, LIFT, legM, { x: 5.4 + sx, z: 4.25 + sz }, 10));
   blocks.push({ x0: 4.4, x1: 6.4, z0: 3.75, z1: 4.8 });
-  spots.couch = { x: 5.4, y: 0.33, z: 4.25, face: 180, pose: 'sit' };
+  spots.couch = { x: 5.4, y: 0.313 + LIFT, z: 4.25, face: 180, pose: 'sit' };
   at(root, piece(kit, 'tablelow', KK * 0.55), 5.4, 0, 2.3, 0);
   blocks.push({ x0: 4.75, x1: 6.05, z0: 1.9, z1: 2.7 });
   const fl = at(root, piece(kit, 'lampstand', KK * 0.78), 3.95, 0, 4.7, 0);
   fl.userData.id = 'lamp';
+  blocks.push({ x0: 3.78, x1: 4.12, z0: 4.53, z1: 4.87 }); // its base: walk around it
   const fpl = new THREE.PointLight('#ffd49a', 0, 4.5, 1.4);
   fpl.position.set(3.95, 1.75, 4.7);
   root.add(fpl);
@@ -277,28 +399,38 @@ export function buildHouse(kit: Kit): House {
   mon.add(cyl(0.02, 0.02, 0.24, mat('#2a2833'), { y: 0.0 }, 8));
   mon.add(rbox(0.22, 0.02, 0.14, mat('#2a2833'), 0.008));
   at(root, mon, 7.9, 0.775, 0.2);
-  root.add(rbox(0.46, 0.02, 0.15, mat('#efedf5', { rough: 0.5 }), 0.008, { x: 7.9, y: 0.775, z: 0.5 }));
-  root.add(rbox(0.07, 0.025, 0.11, mat('#efedf5', { rough: 0.5 }), 0.012, { x: 8.3, y: 0.775, z: 0.5 }));
+  // keyboard and mouse close to the front edge, where his hands reach them sitting at the desk
+  root.add(rbox(0.46, 0.02, 0.15, mat('#efedf5', { rough: 0.5 }), 0.008, { x: 7.9, y: 0.775, z: 0.6 }));
+  root.add(rbox(0.07, 0.025, 0.11, mat('#efedf5', { rough: 0.5 }), 0.012, { x: 8.32, y: 0.775, z: 0.6 }));
+  spots.keys = { x: 7.9, y: 0.795, z: 0.6, face: 180 };
+  spots.mouse = { x: 8.32, y: 0.8, z: 0.6, face: 180 };
   root.add(cyl(0.045, 0.04, 0.11, mat('#e86a4a', { rough: 0.4 }), { x: 7.45, y: 0.775, z: 0.35 }, 16));
-  at(root, piece(kit, 'chair', KK * 0.9), 7.9, 0, 1.05, 180);
-  spots.desk = { x: 7.9, y: 0.45, z: 1.05, face: 180, pose: 'type' };
+  const chair = at(root, officeChair(), 7.9, 0, 0.98, 180);
+  chair.userData.id = 'desk';
+  spots.desk = { x: 7.9, y: 0.49, z: 0.98, face: 180, pose: 'type', seat: chair, pull: 0.42 };
 
   // ---------- kitchen ----------
   const cs: [number, number, number] = [KK * 0.95, KK * 1.3, KK * 0.46];
   const sink = at(root, piece(kit, 'countersink', 1, cs), 9.35, 0, 0.32, 0);
   sink.userData.id = 'sink';
-  at(root, piece(kit, 'stove', 1, cs), 10.65, 0, 0.32, 0);
+  // a real range at counter height (the kit's was a camping hotplate on the floor)
+  const { g: range, stove } = buildRange();
+  at(root, range, 10.39, 0, 0.32, 0);
+  range.userData.id = 'stove';
   blocks.push({ x0: 8.7, x1: 11.4, z0: 0, z1: 0.68 });
-  spots.kitchen = { x: 10.0, z: 1.1, face: 180, pose: 'cook' };
+  spots.kitchen = { x: 10.21, z: 1.0, face: 180, pose: 'cook' }; // in front of the pan, clear of the fridge
   const fridge = at(root, piece(kit, 'fridge', KK, [KK * 0.95, KK * 1.15, KK * 0.62]), 11.02, 0, 1.55, -90);
   fridge.userData.id = 'fridge';
   blocks.push({ x0: 10.4, x1: 11.5, z0: 1.0, z1: 2.15 });
   spots.fridge = { x: 9.95, z: 1.6, face: 90 };
-  at(root, piece(kit, 'roundtable', KK * 0.75), 9.6, 0, 3.9, 0);
-  at(root, piece(kit, 'stool', KK * 0.8), 9.6, 0, 4.75, 0);
+  // dining height: table top at 76 cm, stool seat at 49 cm (the kit pieces were coffee-table sized)
+  at(root, piece(kit, 'roundtable', 1, [0.56, 0.76, 0.56]), 9.6, 0, 3.9, 0);
+  const stool = at(root, piece(kit, 'stool', 1, [0.55, 0.98, 0.55]), 9.6, 0, 4.62, 0);
+  stool.userData.id = 'eat';
   blocks.push({ x0: 9.1, x1: 10.1, z0: 3.4, z1: 4.4 });
-  spots.eat = { x: 9.6, y: 0.46, z: 4.7, face: 180, pose: 'sit' };
-  at(root, piece(kit, 'plate', KK * 0.42), 9.6, 0.62, 3.8, 0);
+  spots.eat = { x: 9.6, y: 0.49, z: 4.62, face: 180, pose: 'sit', seat: stool, pull: 0.36 };
+  at(root, piece(kit, 'plate', KK * 0.42), 9.6, 0.765, 4.02, 0);
+  spots.plate = { x: 9.6, y: 0.78, z: 4.02, face: 0 };
   at(root, piece(kit, 'jarB', KK * 0.6), 8.95, 0.9, 0.3, 0);
 
   // ---------- door between apartment and garage ----------
@@ -308,8 +440,11 @@ export function buildHouse(kit: Kit): House {
   leaf.add(rbox(0.06, 0.9, 0.7, mat('#ece4d8', { rough: 0.5 }), 0.01, { y: 1.0, z: 0.46 }));
   leaf.add(cyl(0.02, 0.02, 0.14, mat('#c9a24a', { metal: 0.8, rough: 0.3 }), { x: 0.05, y: 1.0, z: 0.82, rz: Math.PI / 2 }, 8));
   leaf.position.set(AW - 0.05, 0, doorZ[0] + 0.02);
-  leaf.rotation.y = 1.3;
+  leaf.rotation.y = 0; // closed; the world opens it as he comes near (it swings into the apartment, along the fridge)
+  leaf.userData.id = 'door';
   root.add(leaf);
+  // where the open leaf stands, so paths go around it
+  blocks.push({ x0: AW - 0.98, x1: AW - 0.1, z0: doorZ[0], z1: doorZ[0] + 0.05 });
   // frame
   const frame = mat('#fffaf2', { rough: 0.5 });
   for (const s of [-1, 1]) root.add(box(T + 0.06, 2.12, 0.06, frame, { x: AW + T / 2 - T / 2, z: (s < 0 ? doorZ[0] : doorZ[1]) + s * 0.03 }));
@@ -327,13 +462,25 @@ export function buildHouse(kit: Kit): House {
   stain.position.set(GX + 4.0, 0.006, 3.05);
   root.add(stain);
   spots.car = { x: GX + 3.4, y: 0.35, z: 2.7, face: 90, pose: 'drive' };
-  spots.carDoor = { x: GX + 3.3, z: 4.45, face: 180 };
+  // the driver's door: the car faces the roll-up door (+x), so its left side, the driver's, is toward the back wall
+  spots.carDoor = { x: GX + 3.75, z: 1.5, face: 0 };
   const line = mat('#f2c94c', { rough: 0.7 });
   root.add(box(5.2, 0.004, 0.08, line, { x: GX + 3.7, y: 0.003, z: 4.55 }));
   root.add(box(5.2, 0.004, 0.08, line, { x: GX + 3.7, y: 0.003, z: 1.6 }));
   // roll-up door in the right wall (inside face)
   const slats = mat('#e8e6ee', { rough: 0.55, metal: 0.25 });
-  for (let i = 0; i < 11; i++) root.add(rbox(0.05, 0.19, 3.55, slats, 0.012, { x: TW - 0.02, y: 0.02 + i * 0.205, z: 2.8 }));
+  const rollSlats: THREE.Mesh[] = [];
+  for (let i = 0; i < 11; i++) { const sl = rbox(0.05, 0.19, 3.55, slats, 0.012, { x: TW - 0.02, y: 0.02 + i * 0.205, z: 2.8 }); sl.userData.y0 = sl.position.y; rollSlats.push(sl); root.add(sl); }
+  root.add(rbox(0.16, 0.22, 3.7, mat('#5d5f73', { rough: 0.5, metal: 0.4 }), 0.02, { x: TW - 0.08, y: 2.27, z: 2.8 })); // the roll housing
+  const setRoll = (open: number) => {
+    const lift = open * 1.05;
+    for (const sl of rollSlats) {
+      const y = sl.userData.y0 + lift;
+      sl.position.y = Math.min(y, 2.08);
+      sl.visible = y < 2.1; // slats that reach the top roll into the housing
+    }
+  };
+  spots.smoke = { x: TW - 0.8, z: 2.8, face: 90 }; // smoking: in the garage, by the roll-up door opened a little
   root.add(box(0.06, 0.08, 0.3, mat('#4a4a58', { metal: 0.6, rough: 0.4 }), { x: TW - 0.06, y: 0.95, z: 4.75 }));
   // pegboard with tools
   const peg = new CanvasTex(512, 256);
@@ -560,6 +707,17 @@ export function buildHouse(kit: Kit): House {
   }
   blocks.push({ x0: 2.95, x1: 3.85, z0: 2.55, z1: 3.45 }, { x0: 6.6, x1: 7.3, z0: 0, z1: 0.65 }, { x0: 3.7, x1: 4.2, z0: 0.25, z1: 0.75 });
   const setUnlocked = (ids: Set<string>) => { for (const [id, o] of Object.entries(unlock)) o.visible = ids.has(id); };
+  // furniture that was unlocked and stands on the floor: walking paths must go around it
+  const unlockBlocks = () => {
+    const out: { x0: number; x1: number; z0: number; z1: number }[] = [];
+    for (const o of Object.values(unlock)) {
+      if (!o.visible) continue;
+      const b = new THREE.Box3().setFromObject(o);
+      if (b.isEmpty() || b.min.y > 0.3 || b.max.y < 0.15) continue;
+      out.push({ x0: b.min.x + 0.05, x1: b.max.x - 0.05, z0: b.min.z + 0.05, z1: b.max.z - 0.05 });
+    }
+    return out;
+  };
 
-  return { root, spots, tv, monitor, lamps, car, paintCar, setTime, blocks, setUnlocked, wallscreen };
+  return { root, spots, tv, monitor, lamps, car, paintCar, setTime, blocks, setUnlocked, wallscreen, bed: bedInfo, door: leaf, setRoll, stove, unlockBlocks };
 }

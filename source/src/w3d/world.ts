@@ -13,6 +13,8 @@ import { EngineSound } from './engine';
 import { Place, buildWork, buildBar } from './places';
 import { CanvasTex, IOS } from './core';
 import { blob } from './tex';
+import { Quilt, dentPillow } from './bed';
+import { Cat } from './pet';
 
 export type Activity = 'idle' | 'walk' | 'sit' | 'type' | 'sleep' | 'drive' | 'cook' | 'eat' | 'wardrobe' | 'fridge' | 'tv' | 'dance' | 'smoke' | 'drink' | 'work' | 'kneel' | 'shake';
 export type PlaceId = 'home' | 'work' | 'bar';
@@ -130,7 +132,7 @@ class Nav {
 }
 
 // ---------- smoke puffs from the exhaust ----------
-type Puff = { m: THREE.Sprite; born: number; life: number; v: THREE.Vector3 };
+type Puff = { m: THREE.Sprite; born: number; life: number; v: THREE.Vector3; z?: boolean };
 
 export class World3D {
   renderer: THREE.WebGLRenderer;
@@ -150,7 +152,7 @@ export class World3D {
   private h = 1;
   private t = 0;
   private path: THREE.Vector2[] = [];
-  private goal: { spot: Spot; act: Activity } | null = null;
+  private goal: { spot: Spot; act: Activity; stage?: 'beside' | 'front' } | null = null;
   activity: Activity = 'idle';
   zoom = 1; // 1 = close follow, 0 = whole home (kept for older callers; viewAll() is the new way)
   // ---- camera controlled by the player: drag to orbit, pinch to zoom ----
@@ -202,12 +204,14 @@ export class World3D {
   private rim: THREE.DirectionalLight;
   private puffs: Puff[] = [];
   private puffMat: THREE.SpriteMaterial;
+  private zMat: THREE.SpriteMaterial;
   private shadowBlob: THREE.Mesh;
   private headlights: THREE.SpotLight[] = [];
   private carBase = new THREE.Vector3();
   private prop: THREE.Object3D | null = null;
   private drinkT = 0;
-  private blanket: THREE.Mesh | null = null;
+  quilt!: Quilt;
+  cat!: Cat;
   private bg = new THREE.Color('#ede7ff');
   hourOverride: number | null = null;
   placeId: PlaceId = 'home';
@@ -223,22 +227,141 @@ export class World3D {
   private lastAct: Activity = 'idle';
   focus(x: number | null) { this.focusX = x; }
   setMuted(m: boolean) { this.engine.setMuted(m); }
-  smoke() { if (this.seated()) { this.after(this.stand(), () => this.smoke()); return; } this.leaveActivity(); this.path = []; this.goal = null; this.activity = 'smoke'; this.avatar.play('Idle_Talking_Loop', 0.3); this.setProp('cig'); this.after(24, () => { if (this.activity === 'smoke') this.stand(); }); }
+  smoke() {
+    if (this.seated()) { this.after(this.stand(), () => this.smoke()); return; }
+    // at home he smokes in the garage by the roll-up door (opened a little), not in the living room
+    const sp = this.house.spots.smoke, r = this.avatar.root.position;
+    if (this.placeId === 'home' && Math.hypot(r.x - sp.x, r.z - sp.z) > 0.4) { this.doAt('smoke', 'smoke'); return; }
+    this.startSmoke();
+  }
+  private startSmoke() {
+    this.leaveActivity(); this.path = []; this.goal = null; this.activity = 'smoke';
+    this.avatar.play('Idle_Talking_Loop', 0.3); this.setProp('cig');
+    this.after(24, () => { if (this.activity === 'smoke') this.stand(); });
+  }
   dance() { if (this.seated()) { this.after(this.stand(), () => this.dance()); return; } this.leaveActivity(); this.path = []; this.goal = null; this.activity = 'dance'; this.avatar.play('Dance_Loop', 0.3); this.after(12, () => { if (this.activity === 'dance') this.stand(); }); }
-  private seated() { return this.activity === 'sit' || this.activity === 'tv' || this.activity === 'eat' || this.activity === 'type'; }
-  /** stand up; from a seat this plays the getting-up motion and steps out of the chair. Returns how long it takes. */
-  stand() {
+  private seated() { return this.activity === 'sit' || this.activity === 'tv' || this.activity === 'eat' || this.activity === 'type' || this.activity === 'sleep'; }
+  /** stand up; from a seat this plays the getting-up motion and steps out of the chair (first scooting the chair
+   * back from the desk or table, or getting out from under the quilt). Returns how long it takes. */
+  stand(): number {
+    if (this.activity === 'sleep') return this.getUp();
     const wasSeated = this.seated();
+    const sp = this.seatSpot;
+    this.seatSpot = null;
     this.leaveActivity();
     this.activity = 'idle';
     if (!wasSeated) { this.avatar.play('Idle_Calm', 0.35); return 0; }
-    const ex = this.avatar.play('Sitting_Exit', 0.3, true);
-    const dur = ex ? Math.max(0.5, ex.getClip().duration - 0.2) : 0.8;
     const r = this.avatar.root, f = r.rotation.y;
-    this.settleTo(r.position.x + Math.sin(f) * 0.22, r.position.z + Math.cos(f) * 0.22, f, dur);
-    this.busyUntil = this.t + dur;
-    this.after(dur, () => { if (this.activity === 'idle') this.avatar.play('Idle_Calm', 0.4); });
-    return dur;
+    let lead = 0;
+    if (sp?.seat && sp.pull) {
+      // push back from the table with the chair, then get up
+      lead = 0.6;
+      this.moveSeat(sp, true, lead);
+      this.settleTo(r.position.x - Math.sin(f) * sp.pull, r.position.z - Math.cos(f) * sp.pull, f, lead);
+    }
+    const ex = this.avatar.actions.get('Sitting_Exit');
+    const dur = ex ? Math.max(0.5, ex.getClip().duration - 0.2) : 0.8;
+    this.after(lead, () => {
+      if (this.activity !== 'idle') return;
+      this.avatar.play('Sitting_Exit', 0.3, true);
+      this.settleTo(r.position.x + Math.sin(f) * 0.22, r.position.z + Math.cos(f) * 0.22, f, dur);
+    });
+    this.busyUntil = this.t + lead + dur;
+    this.after(lead + dur, () => { if (this.activity === 'idle') this.avatar.play('Idle_Calm', 0.4); });
+    return lead + dur;
+  }
+  // ---- seats that are pulled out (the desk chair, the stool at the table) ----
+  private seatSpot: Spot | null = null;
+  private seatMoves: { o: THREE.Object3D; fx: number; fz: number; tx: number; tz: number; t: number; dur: number; spin: number }[] = [];
+  private moveSeat(s: Spot, out: boolean, dur: number) {
+    const o = s.seat!;
+    if (!o.userData.home) o.userData.home = o.position.clone();
+    if (o.userData.ry0 === undefined) o.userData.ry0 = o.rotation.y;
+    if (!!o.userData.out === out && !this.seatMoves.some((m) => m.o === o)) return;
+    const h = o.userData.home as THREE.Vector3, f = (s.face * Math.PI) / 180, k = out ? s.pull! : 0;
+    this.seatMoves = this.seatMoves.filter((m) => m.o !== o);
+    this.seatMoves.push({ o, fx: o.position.x, fz: o.position.z, tx: h.x - Math.sin(f) * k, tz: h.z - Math.cos(f) * k, t: 0, dur, spin: out ? 0.16 : -0.12 });
+    o.userData.out = out;
+  }
+  private seatOut(s: Spot) { const f = (s.face * Math.PI) / 180, k = s.pull || 0; return { x: s.x - Math.sin(f) * k, z: s.z - Math.cos(f) * k }; }
+
+  // ---- the bed: sit on the edge, swing the legs in and lie back; the quilt comes up; and the reverse ----
+  private static SIT_OFF = new THREE.Vector3(0, 0.542, -0.33); // pelvis in the root's space while sitting
+  private static LIE_OFF = new THREE.Vector3(0, 0.949, -0.043); // ... and lying straight
+  private bedMove: { t: number; dur: number; dir: 1 | -1; then: () => void } | null = null;
+  private bedEnds() {
+    const B = this.house.bed, s = this.house.spots.sleep;
+    const lieRoot = new THREE.Vector3(s.x, B.top + 0.13, s.z + 1.6); // the root is at the feet; head on the pillow
+    const lieQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+    const pz = lieRoot.z - 0.949; // sit on the edge right where the hips will be
+    const sitRoot = new THREE.Vector3(B.x1 + 0.13, 0, pz);
+    const sitQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI / 2, 0));
+    return { lieRoot, lieQ, sitRoot, sitQ };
+  }
+  // one path for both ways: lean back first (legs come up off the floor as the knees open), then swing the legs
+  // onto the bed and settle flat; e = 0 sitting on the edge, 1 lying with the head on the pillow
+  private bedPose(e: number) {
+    const { lieRoot, lieQ, sitRoot, sitQ } = this.bedEnds();
+    const sm = (a: number, b: number, x: number) => { const v = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return v * v * (3 - 2 * v); };
+    const LEAN = 1.05;
+    const pitch = -LEAN * sm(0, 0.35, e) - (Math.PI / 2 - LEAN) * sm(0.35, 1, e);
+    const yaw = (Math.PI / 2) * (1 - sm(0.3, 0.8, e));
+    const w = 0.5 * sm(0, 0.35, e) + 0.5 * sm(0.35, 0.95, e);
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, 0, 0)));
+    const off = World3D.SIT_OFF.clone().lerp(World3D.LIE_OFF, w);
+    const pSit = sitRoot.clone().add(World3D.SIT_OFF.clone().applyQuaternion(sitQ));
+    const pLie = lieRoot.clone().add(World3D.LIE_OFF.clone().applyQuaternion(lieQ));
+    const pivot = pSit.lerp(pLie, sm(0.3, 1, e));
+    return { root: pivot.sub(off.applyQuaternion(q)), q, w };
+  }
+  private lieDown() {
+    this.bedMove = {
+      t: 0, dur: 2.3, dir: 1, then: () => {
+        const r = this.avatar.root, { lieRoot, lieQ } = this.bedEnds();
+        r.position.copy(lieRoot); r.quaternion.copy(lieQ);
+        this.avatar.lying = true;
+        // once the hands have settled, the quilt drapes over him and comes up to his chest
+        this.after(0.9, () => {
+          if (this.activity !== 'sleep' || !this.avatar.lying) return;
+          this.quilt.drape(this.skinPoints());
+          this.quilt.setTop(this.house.spots.sleep.z + 0.56, 0.035);
+          const head = this.avatar.bones.get('Head');
+          head?.updateWorldMatrix(true, false);
+          if (head) dentPillow(this.house.bed.pillows[1], head.getWorldPosition(new THREE.Vector3()), 0.05);
+        });
+      },
+    };
+  }
+  private getUp(): number {
+    const lying = this.avatar.lying || this.bedMove !== null;
+    this.quilt.setTop(1.72, 0.07);
+    if (!lying) { this.activity = 'sit'; return this.stand(); }
+    this.after(0.45, () => {
+      this.avatar.lying = false;
+      dentPillow(this.house.bed.pillows[1], null);
+      this.bedMove = { t: 0, dur: 2.0, dir: -1, then: () => { this.quilt.drape(null); this.activity = 'sit'; this.stand(); } };
+    });
+    this.activity = 'sleep';
+    this.busyUntil = this.t + 0.45 + 2.0 + 1.4;
+    return 0.45 + 2.0 + 1.4;
+  }
+  // everything he wears and is, in world space (every other vertex): skin, clothes, shoes
+  private skinPoints() {
+    this.avatar.root.updateMatrixWorld(true); // the bones too, even if no frame was drawn since the pose changed
+    const v = new THREE.Vector3(), out: number[] = [];
+    this.avatar.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !m.visible || /hair/i.test(m.name)) return;
+      const p = m.geometry.attributes.position;
+      const sk = (m as THREE.SkinnedMesh).isSkinnedMesh ? (m as THREE.SkinnedMesh) : null;
+      if (sk) sk.skeleton.update();
+      for (let i = 0; i < p.count; i += 2) {
+        if (sk) sk.getVertexPosition(i, v); else v.fromBufferAttribute(p, i);
+        v.applyMatrix4(m.matrixWorld);
+        out.push(v.x, v.y + 0.008, v.z);
+      }
+    });
+    return out;
   }
   // a short eased move of the avatar into place (no more snapping into seats or spinning on the spot)
   private settle: { fx: number; fz: number; fr: number; tx: number; tz: number; tr: number; t: number; dur: number } | null = null;
@@ -263,7 +386,14 @@ export class World3D {
   fps = 60;
   private frames = 0;
   private fpsT = 0;
-  setUnlocked(ids: Set<string>) { this.house.setUnlocked(ids); }
+  setUnlocked(ids: Set<string>) {
+    this.house.setUnlocked(ids);
+    // unlocked furniture on the floor becomes something to walk around
+    const dz = this.house.spots.doorA.z;
+    const nav = new Nav(TW, D, [...this.house.blocks, ...this.house.unlockBlocks()], [{ x0: AW, x1: GX, z0: -1, z1: dz - 0.42 }, { x0: AW, x1: GX, z0: dz + 0.42, z1: D + 1 }]);
+    this.places.home!.nav = nav;
+    if (this.placeId === 'home') this.nav = nav;
+  }
   private timers: { at: number; fn: () => void }[] = [];
   // run fn after `sec` of world time (so it follows the game clock, pauses with it)
   private after(sec: number, fn: () => void) { this.timers.push({ at: this.t + sec, fn }); }
@@ -324,6 +454,17 @@ export class World3D {
     this.nav = new Nav(TW, D, this.house.blocks, [{ x0: AW, x1: GX, z0: -1, z1: dz - 0.42 }, { x0: AW, x1: GX, z0: dz + 0.42, z1: D + 1 }]);
     this.places.home = { root: this.house.root, spots: this.house.spots, width: TW, nav: this.nav, screens: [this.house.tv, this.house.monitor, this.house.wallscreen], night: false };
     this.house.root.traverse((o) => { if (o.name === 'fish') this.fish.push(o); });
+    this.quilt = new Quilt(this.house.bed, 0.66);
+    this.quilt.mesh.userData.id = 'bed';
+    this.house.root.add(this.quilt.mesh);
+    // Mitzi the cat and the places she likes to be (up on furniture, and the floor spot she jumps from)
+    const B = this.house.bed;
+    this.cat = new Cat({
+      bed: { x: B.x0 + 0.42, z: 1.9, y: B.top + 0.045, fromX: B.x0 + 0.42, fromZ: B.z1 + 0.3, face: 200, pose: 'curl' },
+      couch: { x: 4.85, z: 4.22, y: 0.49, fromX: 4.85, fromZ: 3.45, face: 100, pose: 'loaf' },
+      desk: { x: 7.38, z: 0.5, y: 0.775, fromX: 6.9, fromZ: 0.62, face: 90, pose: 'loaf' },
+    });
+    this.house.root.add(this.cat.root);
     this.screens = this.places.home.screens;
     this.carBase.copy(this.house.car.position);
     // headlights for the running car
@@ -352,6 +493,16 @@ export class World3D {
     g.fillStyle = grd;
     g.fillRect(0, 0, 64, 64);
     this.puffMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(pc), transparent: true, depthWrite: false });
+    const zc = document.createElement('canvas');
+    zc.width = zc.height = 64;
+    const zg = zc.getContext('2d');
+    if (zg) {
+      zg.font = '900 52px Rubik, system-ui, sans-serif'; zg.textAlign = 'center'; zg.textBaseline = 'middle';
+      zg.lineWidth = 8; zg.strokeStyle = '#3b3552'; zg.strokeText('z', 32, 34);
+      zg.fillStyle = '#ffffff'; zg.fillText('z', 32, 34);
+    }
+    const zt = new THREE.CanvasTexture(zc); zt.colorSpace = THREE.SRGBColorSpace;
+    this.zMat = new THREE.SpriteMaterial({ map: zt, transparent: true, depthWrite: false });
 
     // safe mode skips post-processing and draws straight to the screen
     if (!direct) {
@@ -414,7 +565,8 @@ export class World3D {
     this.hemi.intensity = 0.7 * (1 - night * 0.45);
     this.hemi.color.set(night > 0.5 ? '#c9c4ff' : '#fff6ea');
     this.fill.intensity = 0.5 * (1 - night * 0.6);
-    for (const l of this.house.lamps) l.intensity = night * 2.2;
+    // lamps on in the evening; when he falls asleep they go out (only a dim glow stays)
+    for (const l of this.house.lamps) l.intensity = night * 2.2 * (this.wasAsleep ? 0.12 : 1);
     this.house.setTime(night > 0.5 ? 'night' : dusk > 0.3 ? 'dusk' : 'day');
   }
 
@@ -439,9 +591,10 @@ export class World3D {
     }
   }
 
-  walkTo(x: number, z: number, then: { spot: Spot; act: Activity } | null = null) {
+  walkTo(x: number, z: number, then: { spot: Spot; act: Activity; stage?: 'beside' | 'front' } | null = null) {
     // from a chair: get up first, then go
     if (this.seated()) { const d = this.stand(); this.after(d, () => this.walkTo(x, z, then)); return; }
+    if (this.bedMove) { this.after(this.bedMove.dur - this.bedMove.t + 0.1, () => this.walkTo(x, z, then)); return; }
     if (this.t < this.busyUntil) { this.after(this.busyUntil - this.t, () => this.walkTo(x, z, then)); return; }
     this.settle = null;
     this.leaveActivity();
@@ -456,27 +609,51 @@ export class World3D {
   doAt(spotName: string, act: Activity) {
     const s = this.house.spots[spotName];
     if (!s) return;
+    if (s.seat && s.pull && !s.seat.userData.out) {
+      // a chair at a desk or table: go to its side, pull it out, then step in front of it
+      const b = this.beside(s);
+      this.walkTo(b.x, b.y, { spot: s, act, stage: 'beside' });
+      return;
+    }
     const a = this.approach(s, act);
     this.walkTo(a.x, a.y, { spot: s, act });
   }
 
   // where to stand before an activity: in front of seats, beside the car, at counters
+  // standing beside a chair (on the side he comes from), to pull it out
+  private beside(s: Spot) {
+    const f = (s.face * Math.PI) / 180, r = this.avatar.root.position;
+    const sx = Math.cos(f), sz = -Math.sin(f); // the chair's side axis
+    const side = (r.x - s.x) * sx + (r.z - s.z) * sz >= 0 ? 1 : -1;
+    return new THREE.Vector2(s.x + sx * side * 0.55 - Math.sin(f) * (s.pull || 0) * 0.5, s.z + sz * side * 0.55 - Math.cos(f) * (s.pull || 0) * 0.5);
+  }
   private approach(s: Spot, act: Activity) {
     const f = (s.face * Math.PI) / 180;
     const dx = Math.sin(f), dz = Math.cos(f);
-    if (act === 'sit' || act === 'type' || act === 'eat' || act === 'tv') return new THREE.Vector2(s.x + dx * 0.55, s.z + dz * 0.55);
-    if (act === 'sleep') return new THREE.Vector2(s.x + 1.4, 2.4);
+    if (act === 'sit' || act === 'type' || act === 'eat' || act === 'tv') {
+      // a chair at a desk or table is pulled out first: stand in front of where it will be
+      const o = s.seat && s.pull ? this.seatOut(s) : s;
+      return new THREE.Vector2(o.x + dx * 0.42, o.z + dz * 0.42);
+    }
+    if (act === 'sleep') { const e = this.bedEnds().sitRoot; return new THREE.Vector2(e.x + 0.37, e.z); }
     if (act === 'drive') return new THREE.Vector2(this.house.spots.carDoor.x, this.house.spots.carDoor.z);
     return new THREE.Vector2(s.x, s.z);
   }
 
   private leaveActivity() {
     const r = this.avatar.root;
-    r.rotation.x = 0;
+    if (this.avatar.lying || this.bedMove) {
+      // pulled out of bed at once (e.g. off to work): leave the quilt turned back
+      this.bedMove = null;
+      this.quilt.drape(null);
+      this.quilt.setTop(1.72, 0.07);
+      dentPillow(this.house.bed.pillows[1], null);
+    }
+    this.armMode = 'none';
+    r.rotation.set(0, r.rotation.y, 0);
     r.position.y = 0;
     r.visible = true;
     this.avatar.lying = false;
-    if (this.blanket) { this.blanket.visible = false; }
     this.setProp(null);
     if (this.activity === 'drive') this.engine.stop();
   }
@@ -488,35 +665,80 @@ export class World3D {
     if (!g) { this.activity = 'idle'; this.avatar.play('Idle_Calm', 0.3); return; }
     const s = g.spot;
     const face = (s.face * Math.PI) / 180;
+    if (g.stage === 'beside') {
+      // face the chair, pull it out, then step in front of it
+      this.activity = 'idle';
+      const sp = s.seat!.position;
+      this.settleTo(r.position.x, r.position.z, Math.atan2(sp.x - r.position.x, sp.z - r.position.z), 0.3);
+      this.avatar.play('Interact', 0.25, true);
+      this.busyUntil = this.t + 0.9;
+      this.after(0.35, () => this.moveSeat(s, true, 0.55));
+      this.after(0.9, () => { const a = this.approach(s, g.act); this.walkTo(a.x, a.y, { spot: s, act: g.act, stage: 'front' }); });
+      return;
+    }
     this.activity = g.act;
     switch (g.act) {
       case 'sit': case 'tv': case 'eat': case 'type': {
-        // sit: back onto the seat, facing out
+        // sit: back onto the seat, facing out; a pulled-out chair is then scooted in with him on it
         const f = face;
-        this.settleTo(s.x + Math.sin(f) * 0.18, s.z + Math.cos(f) * 0.18, f, 0.55);
+        const pull = s.seat && s.pull ? s.pull : 0;
+        if (pull) this.moveSeat(s, true, 0.3);
+        const o = pull ? this.seatOut(s) : s;
+        this.seatSpot = s;
+        this.settleTo(o.x + Math.sin(f) * 0.18, o.z + Math.cos(f) * 0.18, f, 0.55);
         const enter = this.avatar.play('Sitting_Enter', 0.35, true);
-        const next = g.act === 'type' ? 'Sitting_Talking_Loop' : g.act === 'eat' ? 'Sitting_Talking_Loop' : 'Sitting_Idle_Loop';
+        const next = g.act === 'tv' ? 'Sitting_Idle_Loop' : g.act === 'sit' ? 'Sitting_Talking_Loop' : 'Sitting_Idle_Loop';
         if (g.act === 'eat') this.setProp('burger');
         const dur = enter ? enter.getClip().duration : 0;
-        this.after(Math.max(0.1, dur - 0.15), () => { if (this.activity === g.act) this.avatar.play(next, 0.3); });
+        this.after(Math.max(0.1, dur - 0.15), () => {
+          if (this.activity !== g.act) return;
+          this.avatar.play(next, 0.3);
+          if (pull) { this.moveSeat(s, false, 0.75); this.settleTo(s.x + Math.sin(f) * 0.18, s.z + Math.cos(f) * 0.18, f, 0.75); }
+          this.after(pull ? 0.6 : 0.2, () => { if (this.activity === g.act) { this.armMode = g.act === 'type' ? 'type' : g.act === 'eat' ? 'eat' : 'none'; this.bites = 0; this.biteT = -1.5; } });
+        });
         break;
       }
       case 'sleep': {
-        // the root is at the feet: lie back with the head on the pillow by the headboard
-        r.position.set(s.x, 0.63, 2.02);
-        r.rotation.set(-Math.PI / 2, 0, 0);
-        this.avatar.lying = true;
-        this.avatar.play('Idle_Calm', 0.2);
-        this.showBlanket(s);
+        // sit on the edge of the bed (the quilt is turned back), then swing in and lie back
+        const { sitRoot } = this.bedEnds();
+        this.settleTo(sitRoot.x, sitRoot.z, Math.PI / 2, 0.55);
+        const enter = this.avatar.play('Sitting_Enter', 0.35, true);
+        const d = enter ? enter.getClip().duration : 1;
+        this.quilt.setTop(1.72, 0.07);
+        this.after(Math.max(0.1, d - 0.15), () => { if (this.activity === 'sleep') this.avatar.play('Sitting_Idle_Loop', 0.3); });
+        this.after(d + 0.6, () => { if (this.activity === 'sleep' && !this.avatar.lying && !this.bedMove) this.lieDown(); });
         break;
       }
       case 'drive': {
-        this.settleTo(r.position.x, r.position.z, 0, 0.35);
+        // open the driver's door, sit in sideways, then the door shuts and the engine starts
+        this.settleTo(r.position.x, r.position.z, 0, 0.3);
         this.avatar.play('Interact', 0.2, true);
-        this.after(0.9, () => { if (this.activity === 'drive') { r.visible = false; this.engine.start(); } });
+        this.after(0.8, () => {
+          if (this.activity !== 'drive') return;
+          this.avatar.play('Sitting_Enter', 0.3, true);
+          this.settleTo(r.position.x, r.position.z + 0.5, Math.PI / 2, 0.7);
+        });
+        this.after(1.5, () => { if (this.activity === 'drive') { r.visible = false; this.engine.start(); } });
         break;
       }
-      case 'wardrobe': case 'fridge': case 'cook': {
+      case 'smoke': {
+        this.settleTo(r.position.x, r.position.z, face, 0.35);
+        this.after(0.35, () => { if (this.activity === 'smoke') this.startSmoke(); });
+        break;
+      }
+      case 'cook': {
+        // at the range: hand on the pan, the ring glows, the patty browns and steams; then he plates it and eats
+        this.settleTo(s.x, s.z, face, 0.35);
+        this.avatar.play('Idle_Calm', 0.3);
+        const st = this.house.stove;
+        this.after(0.4, () => {
+          if (this.activity !== 'cook') return;
+          this.cookT = 0; st.food.visible = true;
+          this.armMode = 'cook';
+        });
+        break;
+      }
+      case 'wardrobe': case 'fridge': {
         this.settleTo(r.position.x, r.position.z, face, 0.35);
         this.avatar.play('Interact', 0.3, true);
         this.after(1.6, () => {
@@ -536,22 +758,6 @@ export class World3D {
       case 'dance': this.avatar.play('Dance_Loop', 0.3); break;
       default: this.avatar.play('Idle_Calm', 0.3);
     }
-  }
-
-  private showBlanket(s: Spot) {
-    if (!this.blanket) {
-      const g = new THREE.Group();
-      const quilt = new RoundedBoxGeometry(1.86, 0.3, 1.42, 4, 0.13);
-      g.add(new THREE.Mesh(quilt, new THREE.MeshStandardMaterial({ color: '#8ec0f0', roughness: 0.95 })));
-      const fold = new THREE.Mesh(new RoundedBoxGeometry(1.88, 0.32, 0.24, 4, 0.12), new THREE.MeshStandardMaterial({ color: '#f7f5ef', roughness: 0.9 }));
-      fold.position.set(0, 0.015, -0.66);
-      g.add(fold);
-      g.traverse((o) => { o.castShadow = o.receiveShadow = true; });
-      this.blanket = g as unknown as THREE.Mesh;
-      this.scene.add(g);
-    }
-    this.blanket.position.set(s.x, 0.79, 1.42);
-    this.blanket.visible = true;
   }
 
   // small props held in the right hand
@@ -665,7 +871,17 @@ export class World3D {
   // ---------- car ----------
   toggleEngine() {
     if (this.engine.state === 'off') this.doAt('car', 'drive');
-    else { this.engine.stop(); this.avatar.root.visible = true; this.activity = 'idle'; this.avatar.play('Idle_Calm', 0.2); }
+    else {
+      // out of the driver's door: from the seat, turn out and stand up beside the car
+      this.engine.stop();
+      const r = this.avatar.root, d = this.house.spots.carDoor;
+      r.visible = true;
+      r.position.set(d.x, 0, d.z + 0.4);
+      r.rotation.set(0, Math.PI, 0);
+      this.activity = 'sit';
+      this.avatar.play('Sitting_Idle_Loop', 0);
+      this.after(0.15, () => { if (this.activity === 'sit') this.stand(); });
+    }
   }
   gas(on: boolean) { this.engine.throttle = on ? 1 : 0; }
 
@@ -734,16 +950,15 @@ export class World3D {
       if (x >= 1) this.settle = null;
     }
     if (this.activity !== this.lastAct) { this.lastAct = this.activity; if (this.activity === 'idle') this.idleSince = this.t; }
-    if (this.autopilot && this.placeId === 'home' && this.present && this.activity === 'idle' && this.t - this.idleSince > 9 && this.engine.state === 'off') {
+    this.tickNeeds(dt);
+    // morning (or a nap that is over): he wakes up by himself once rested
+    if (this.autopilot && this.activity === 'sleep' && this.avatar.lying && !this.bedMove) {
       const hour = this.hourOverride ?? new Date().getHours();
-      if (hour < 6) this.doAt('sleep', 'sleep');
-      else {
-        const opts: [string, Activity][] = [['couch', 'tv'], ['desk', 'type'], ['desk', 'type'], ['eat', 'eat'], ['fridge', 'fridge'], ['kitchen', 'cook']];
-        const [sp, act] = opts[Math.floor(Math.random() * opts.length)];
-        this.doAt(sp, act);
-        this.after(25 + Math.random() * 20, () => { if (this.activity === act) { this.stand(); this.idleSince = this.t; } });
-      }
+      if (hour >= 6 && hour < 23 && this.needs.energy >= 0.97) this.stand();
+    }
+    if (this.autopilot && this.placeId === 'home' && this.present && this.activity === 'idle' && this.t - this.idleSince > 8 && this.engine.state === 'off' && this.t > this.busyUntil) {
       this.idleSince = this.t;
+      this.autoNext();
     }
     if (this.present && this.t > this.nextSwap) {
       if (this.placeId === 'work' && (this.activity === 'work' || this.activity === 'kneel')) this.startShiftWork(this.activity !== 'work');
@@ -764,6 +979,7 @@ export class World3D {
     }
     if (Math.floor(this.t * 2) !== Math.floor((this.t - dt) * 2)) this.onScreens?.(this.screens, this.placeId, this.t);
     this.fish.forEach((f, i) => { f.position.x = Math.sin(this.t * 0.6 + i * 1.7) * 0.22; f.rotation.y = Math.cos(this.t * 0.6 + i * 1.7) > 0 ? 0 : Math.PI; });
+    this.stepFurniture(dt);
     this.avatar.update(dt);
     this.shadowBlob.position.set(r.position.x, 0.012, r.position.z);
     this.shadowBlob.visible = r.visible && this.activity !== 'sleep';
@@ -792,8 +1008,9 @@ export class World3D {
       const a = (this.t - p.born) / p.life;
       if (a >= 1) { p.m.removeFromParent(); (p.m.material as THREE.Material).dispose(); return false; }
       p.m.position.addScaledVector(p.v, dt);
-      p.m.scale.setScalar(p.life > 2 ? 0.05 + a * 0.35 : 0.18 + a * 0.8);
-      (p.m.material as THREE.SpriteMaterial).opacity = (1 - a) * (this.engine.popping ? 0.9 : 0.55);
+      p.m.scale.setScalar(p.z ? 0.07 + a * 0.09 : p.life > 2 ? 0.05 + a * 0.35 : 0.18 + a * 0.8);
+      if (p.z) p.m.position.x += Math.sin(this.t * 2.2 + p.born) * dt * 0.05;
+      (p.m.material as THREE.SpriteMaterial).opacity = p.z ? Math.min(1, a * 5) * (1 - a) : (1 - a) * (this.engine.popping ? 0.9 : 0.55);
       return true;
     });
 
@@ -862,6 +1079,196 @@ export class World3D {
     this.rim.position.set(cx + 2, 7, -8);
     this.rim.target.position.set(cx, 0.8, 3);
     if (Math.floor(this.t) !== Math.floor(this.t - dt) && Math.floor(this.t) % 30 === 0) this.applyTime();
+  }
+
+  // chairs rolling, getting in and out of bed, the quilt, hands resting while lying
+  private stepFurniture(dt: number) {
+    const r = this.avatar.root, a = this.avatar;
+    const sm = (x: number) => x * x * (3 - 2 * x);
+    this.seatMoves = this.seatMoves.filter((m) => {
+      m.t += dt;
+      const x = Math.min(1, m.t / m.dur), e = sm(x);
+      m.o.position.x = m.fx + (m.tx - m.fx) * e;
+      m.o.position.z = m.fz + (m.tz - m.fz) * e;
+      m.o.rotation.y = m.o.userData.ry0 + Math.sin(Math.PI * x) * m.spin; // an office chair swivels a little as it rolls
+      return x < 1;
+    });
+    // a chair left pulled out goes back once he has walked away from it
+    if (this.placeId === 'home') for (const sp of Object.values(this.house.spots)) {
+      const o = sp.seat;
+      if (!o || !o.userData.out || sp === this.seatSpot || this.goal?.spot === sp || this.seatMoves.some((m) => m.o === o)) continue;
+      const h = o.userData.home as THREE.Vector3;
+      if (Math.hypot(r.position.x - h.x, r.position.z - h.z) > 0.85) this.moveSeat(sp, false, 0.7);
+    }
+    if (this.bedMove) {
+      const b = this.bedMove;
+      b.t += dt;
+      const x = Math.min(1, b.t / b.dur), e = b.dir > 0 ? x : 1 - x;
+      const { root, q, w } = this.bedPose(e);
+      r.position.copy(root);
+      r.quaternion.copy(q);
+      this.avatar.mix('Sitting_Idle_Loop', 'Lie_Back', w);
+      this.settle = null;
+      if (x >= 1) { this.bedMove = null; b.then(); }
+    }
+    this.quilt.update(dt);
+    // Mitzi
+    if (this.placeId === 'home') {
+      const nav = this.nav;
+      this.cat.update(dt, {
+        t: this.t, avatar: r.position, activity: this.present && r.visible ? this.activity : 'sit', lying: a.lying,
+        path: (ax, az, bx, bz) => nav.path(ax, az, bx, bz),
+        free: (x, z) => { const [c, rr] = nav.cell(x, z); return nav.free(c, rr); },
+      });
+    }
+    // asleep: little z's float up, and the lamps go out
+    const asleep = this.activity === 'sleep' && a.lying;
+    if (asleep && Math.random() < dt * 0.55) {
+      const hp = new THREE.Vector3(); a.bones.get('Head')?.getWorldPosition(hp);
+      const m = new THREE.Sprite(this.zMat.clone());
+      m.position.copy(hp).add(new THREE.Vector3(0.05, 0.18, 0.05));
+      m.scale.setScalar(0.07);
+      this.scene.add(m);
+      this.puffs.push({ m, born: this.t, life: 3.2, v: new THREE.Vector3(0.03, 0.16, 0.02), z: true });
+    }
+    if (asleep !== this.wasAsleep) { this.wasAsleep = asleep; this.applyTime(); }
+    // cooking: shake the pan, glow, brown the patty, steam; done after ~10 s
+    const st = this.house.stove;
+    const cooking = this.activity === 'cook' && this.armMode === 'cook' && this.cookT >= 0;
+    const bm = st.burner.material as THREE.MeshStandardMaterial;
+    bm.emissiveIntensity += ((cooking ? 1.8 : 0) - bm.emissiveIntensity) * (1 - Math.exp(-dt * 2));
+    if (cooking) {
+      this.cookT += dt;
+      const t = this.cookT, toss = Math.max(0, Math.sin(t * 2.2)) ** 6;
+      st.pan.position.z = 0.12 + Math.sin(t * 7) * 0.012 + toss * 0.03;
+      st.pan.rotation.x = -toss * 0.12;
+      st.food.position.y = 0.018 + toss * 0.04;
+      (st.food.material as THREE.MeshStandardMaterial).color.set('#c8735e').lerp(new THREE.Color('#6b3a20'), Math.min(1, t / 9));
+      if (Math.random() < dt * 5) {
+        const p = new THREE.Vector3(); st.food.getWorldPosition(p);
+        const m = new THREE.Sprite(this.puffMat.clone());
+        m.position.copy(p).add(new THREE.Vector3((Math.random() - 0.5) * 0.08, 0.03, (Math.random() - 0.5) * 0.08));
+        m.scale.setScalar(0.05);
+        this.scene.add(m);
+        this.puffs.push({ m, born: this.t, life: 2.4, v: new THREE.Vector3((Math.random() - 0.5) * 0.05, 0.22, (Math.random() - 0.5) * 0.05) });
+      }
+      if (t > 10) {
+        // done: the food goes onto the plate and he sits down to eat it
+        this.cookT = -1; st.food.visible = false; st.pan.position.z = 0.12; st.pan.rotation.x = 0;
+        this.armMode = 'none';
+        this.activity = 'idle';
+        this.after(0.4, () => { if (this.activity === 'idle') this.doAt('eat', 'eat'); });
+      }
+    } else if (this.activity !== 'cook' && st.food.visible) { st.food.visible = false; this.cookT = -1; }
+    // the door between the apartment and the garage opens as he comes near and closes behind him
+    if (this.placeId === 'home') {
+      const dz = this.house.spots.doorA.z, near = Math.hypot(r.position.x - AW - 0.1, r.position.z - dz) < 1.9 && r.visible;
+      this.doorA += ((near ? 1 : 0) - this.doorA) * (1 - Math.exp(-dt * (near ? 6 : 2.5)));
+      this.house.door.rotation.y = -1.45 * this.doorA * (1 + 0.04 * Math.sin(this.doorA * Math.PI)); // a little overshoot as it swings
+      const smoking = this.activity === 'smoke' && Math.hypot(r.position.x - this.house.spots.smoke.x, r.position.z - this.house.spots.smoke.z) < 0.6;
+      const rt = smoking ? 0.42 : 0;
+      if (Math.abs(rt - this.roll) > 0.001) { this.roll += (rt - this.roll) * (1 - Math.exp(-dt * 1.2)); this.house.setRoll(this.roll); }
+    }
+    // in bed: the head sinks into the pillow, the right hand rests on his belly and the left on the sheet
+    const k = 1 - Math.exp(-dt * 3);
+    const lying = a.lying && this.activity === 'sleep';
+    a.pillow += ((lying ? 0.62 : 0) - a.pillow) * k;
+    a.asleep += ((lying ? 1 : 0) - a.asleep) * (1 - Math.exp(-dt * 0.6));
+    for (const side of ['l', 'r'] as const) {
+      const A = a.arms[side];
+      if (lying) {
+        const p = a.bones.get('pelvis');
+        if (p) {
+          const P = p.getWorldPosition(new THREE.Vector3());
+          if (side === 'r') { A.at.set(P.x - 0.07, P.y + 0.15, P.z - 0.1); A.pole.set(-1, -0.6, 0.2); A.lay = -0.12; }
+          else { A.at.set(P.x + 0.3, this.house.bed.top + 0.03, P.z); A.pole.set(1, 0.15, -0.4); A.lay = -0.05; }
+          A.keep = 'arm'; A.handQ = null;
+        }
+      }
+      let want = lying ? 1 : 0;
+      const mode = this.activity === 'type' || this.activity === 'eat' || this.activity === 'cook' ? this.armMode : 'none';
+      if (!lying && mode === 'type') {
+        // typing: wrists at the front of the keyboard, quick light taps; now and then the right hand takes the mouse
+        const K = this.house.spots.keys, M = this.house.spots.mouse, t = this.t;
+        const sgn = side === 'r' ? 1 : -1, mouse = side === 'r' && Math.sin(t * 0.45) > 0.55;
+        const tap = (ph: number) => 0.011 * Math.pow(Math.max(0, Math.sin(t * 15 + ph)), 3);
+        if (mouse) A.at.set(M.x, M.y! + 0.03, M.z + 0.085);
+        else A.at.set(K.x + sgn * (0.1 + 0.02 * Math.sin(t * 0.8 + sgn)), K.y! + 0.03 + tap(sgn * 1.3), K.z + 0.1);
+        A.pole.set(sgn * 0.7, -1, 0.5); A.lay = -0.18; A.keep = 'arm'; A.handQ = null;
+        want = 1;
+      } else if (!lying && mode === 'cook') {
+        // right hand on the pan's handle (it follows the pan as he shakes it), left hand on the edge of the range
+        const st = this.house.stove;
+        if (side === 'r') { st.handle.getWorldPosition(A.at); A.pole.set(0.8, -1, 0.4); A.lay = null; }
+        else { A.at.set(st.pan.parent!.position.x - 0.3, 0.93, st.pan.parent!.position.z + 0.3); A.pole.set(-0.8, -1, 0.3); A.lay = -0.05; }
+        A.keep = 'arm'; A.handQ = null;
+        want = 1;
+      } else if (!lying && mode === 'eat') {
+        // eating at the table: the left forearm rests on the table, the right holds the burger between bites
+        const Pl = this.house.spots.plate, sgn = side === 'r' ? 1 : -1;
+        A.at.set(Pl.x + sgn * 0.17, Pl.y! + 0.02 + (side === 'r' ? 0.05 : 0), Pl.z + 0.36);
+        A.pole.set(sgn * 0.7, -1, 0.5); A.lay = side === 'r' ? null : -0.05; A.keep = 'arm'; A.handQ = null;
+        want = side === 'r' ? 1 - a.reach : 1;
+      }
+      A.w += (want - A.w) * k;
+    }
+    // bites: up to the mouth every few seconds; the burger gets smaller, and when it is gone he is done
+    if (this.activity === 'eat' && this.armMode === 'eat' && this.prop) {
+      this.biteT += dt;
+      const cyc = 5.2, t = this.biteT;
+      const smf = (x0: number, x1: number, x: number) => { const v = THREE.MathUtils.clamp((x - x0) / (x1 - x0), 0, 1); return v * v * (3 - 2 * v); };
+      a.reach = t < 0 ? 0 : smf(0, 0.9, t) * (1 - smf(1.9, 2.8, t));
+      a.sip = 0;
+      if (t > 1.3 && this.prop.userData.bit !== this.bites) { this.prop.userData.bit = this.bites; this.prop.scale.multiplyScalar(0.84); }
+      if (t >= cyc) { this.biteT = 0; this.bites++; }
+      if (this.bites >= 4) { this.setProp(null); this.armMode = 'none'; this.after(2.5, () => { if (this.activity === 'eat') this.stand(); }); }
+    }
+  }
+  private armMode: 'none' | 'type' | 'eat' | 'cook' = 'none';
+  private wasAsleep = false;
+  petCat() { this.cat.pet(); }
+  private cookT = -1;
+  private doorA = 0; // the garage door leaf: 0 closed .. 1 open
+  private roll = 0; // the roll-up door
+  private bites = 0;
+  private biteT = 0;
+
+  // ---- what he does on his own: needs that rise and fall, and the clock ----
+  // hunger grows over minutes, fun drains, energy drains while awake; each activity answers one of them,
+  // and the time of day decides the big things (sleep at night, breakfast in the morning)
+  needs = { hunger: 0.35, fun: 0.6, energy: 0.8 };
+  private lastJobs: string[] = [];
+  private tickNeeds(dt: number) {
+    const n = this.needs, act = this.activity;
+    const c = (v: number) => THREE.MathUtils.clamp(v, 0, 1);
+    n.hunger = c(n.hunger + dt / 420);
+    n.fun = c(n.fun - dt / 300 + (act === 'tv' || act === 'dance' ? dt / 35 : act === 'type' ? dt / 60 : 0));
+    n.energy = c(n.energy - (act === 'sleep' ? -dt / 45 : dt / 900) + (act === 'tv' || act === 'sit' ? dt / 240 : 0));
+    if (act === 'eat' && this.armMode === 'eat' && this.bites >= 3) n.hunger = c(n.hunger - dt / 3);
+    if (act === 'drink') n.hunger = c(n.hunger - dt / 60);
+  }
+  private autoNext() {
+    const hour = this.hourOverride ?? new Date().getHours() + new Date().getMinutes() / 60;
+    const n = this.needs;
+    const go = (sp: string, act: Activity, stay = 25 + Math.random() * 20) => {
+      this.lastJobs = [sp, ...this.lastJobs].slice(0, 3);
+      this.doAt(sp, act);
+      if (act !== 'cook' && act !== 'sleep' && act !== 'eat') this.after(stay, () => { if (this.activity === act) { this.stand(); this.idleSince = this.t; } });
+    };
+    if (hour >= 23 || hour < 6 || n.energy < 0.12) { go('sleep', 'sleep'); return; }
+    // weigh the options by need, a little noise, and less of what he just did
+    const opts: [string, Activity, number][] = [
+      ['kitchen', 'cook', n.hunger * 1.6 + (hour >= 6.5 && hour < 9 ? 0.4 : 0) + (hour >= 18 && hour < 21 ? 0.3 : 0)],
+      ['fridge', 'fridge', 0.25 + n.hunger * 0.3],
+      ['couch', 'tv', (1 - n.fun) * 1.1 + (1 - n.energy) * 0.6 + (hour >= 19 ? 0.3 : 0)],
+      ['desk', 'type', 0.5 + (hour >= 9 && hour < 18 ? 0.4 : 0)],
+    ];
+    let best = opts[0], bw = -1;
+    for (const o of opts) {
+      const w = o[2] * (this.lastJobs[0] === o[0] ? 0.2 : this.lastJobs.includes(o[0]) ? 0.6 : 1) * (0.75 + Math.random() * 0.5);
+      if (w > bw) { bw = w; best = o; }
+    }
+    go(best[0], best[1]);
   }
 
   // the avatar's head on screen, for speech bubbles and points

@@ -32,6 +32,7 @@ export const sfx = {
   unlock: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.22, 'triangle', 0.09, i * 0.09)),
   hello: () => { tone(600, 760, 0.1, 'sine', 0.08); tone(760, 900, 0.12, 'sine', 0.08, 0.1); },
   splash: () => tone(900, 300, 0.25, 'sine', 0.06),
+  meow: () => { tone(560, 900, 0.16, 'triangle', 0.07); tone(900, 520, 0.3, 'triangle', 0.07, 0.15); },
 };
 
 // A low engine rumble that keeps going until engineOff.

@@ -544,6 +544,7 @@ export class Human {
     const a = this.actions.get(name);
     if (!a || a === this.current) return a;
     a.reset();
+    a.setEffectiveWeight(1); // reset() keeps the weight, and mix() may have left it at 0
     a.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, Infinity);
     a.clampWhenFinished = once;
     a.enabled = true;
@@ -552,6 +553,24 @@ export class Human {
     else if (this.current) this.current.stop();
     this.current = a;
     return a;
+  }
+
+  /** hold two clips mixed by w (0 = a, 1 = b), for moves the game drives itself frame by frame (lying down,
+   * sitting up); any other clip still playing is let go */
+  mix(a: string, b: string, w: number) {
+    const A = this.actions.get(a), B = this.actions.get(b);
+    if (!A || !B) return;
+    for (const x of [A, B]) {
+      if (!x.isRunning()) { x.reset(); x.setLoop(THREE.LoopRepeat, Infinity); x.clampWhenFinished = false; x.play(); }
+      x.stopFading();
+      x.enabled = true;
+    }
+    this.actions.forEach((x) => { if (x !== A && x !== B && x.isRunning()) { x.stopFading(); x.stop(); } });
+    A.setEffectiveWeight(1 - w);
+    B.setEffectiveWeight(w);
+    this.current = w >= 0.5 ? B : A;
+    if (w <= 0) B.stop();
+    if (w >= 1) A.stop();
   }
 
   relax = 0.8; // 0 = clip as authored, 1 = straight open hands
@@ -662,11 +681,77 @@ export class Human {
     E.quaternion.copy(keep[1].slerp(E.quaternion, k));
     H.quaternion.copy(keep[2].slerp(H.quaternion, k));
   }
+  // ---- hands placed in the world: a two-bone solve per arm (typing on a keyboard, a hand resting on the belly
+  // in bed, hands on a pan). Each target is a wrist position in world space plus an elbow direction; w blends.
+  // keep: 'world' holds the hand's orientation in the world (palms stay down on a keyboard), 'arm' lets it follow
+  // the forearm (a hand resting on the belly); handQ, when set, is the hand's world orientation to use instead
+  // lay: when set, the hand is laid flat (fingers level, sloping by this much, knuckles side by side) on a surface
+  arms: Record<'l' | 'r', { at: THREE.Vector3; pole: THREE.Vector3; w: number; keep: 'world' | 'arm'; handQ: THREE.Quaternion | null; lay: number | null }> = {
+    l: { at: new THREE.Vector3(), pole: new THREE.Vector3(1, -1, 0), w: 0, keep: 'arm', handQ: null, lay: null },
+    r: { at: new THREE.Vector3(), pole: new THREE.Vector3(-1, -1, 0), w: 0, keep: 'arm', handQ: null, lay: null },
+  };
+  private armTo(side: 'l' | 'r') {
+    const A = this.arms[side];
+    if (A.w < 0.001) return;
+    const S = this.bones.get('upperarm_' + side), E = this.bones.get('lowerarm_' + side), H = this.bones.get('hand_' + side);
+    if (!S || !E || !H) return;
+    const keep = [S.quaternion.clone(), E.quaternion.clone(), H.quaternion.clone()];
+    const handW = H.getWorldQuaternion(new THREE.Quaternion());
+    S.updateMatrixWorld(true);
+    const wp = (o: THREE.Object3D) => new THREE.Vector3().setFromMatrixPosition(o.matrixWorld);
+    const wq = (o: THREE.Object3D) => o.getWorldQuaternion(new THREE.Quaternion());
+    const s = wp(S), e = wp(E), w = wp(H);
+    const la = s.distanceTo(e), lb = e.distanceTo(w);
+    const dv = A.at.clone().sub(s);
+    const dist = THREE.MathUtils.clamp(dv.length(), 0.05, la + lb - 0.004);
+    const dir = dv.normalize();
+    const pole = A.pole.clone().addScaledVector(dir, -A.pole.dot(dir)).normalize();
+    const x = (la * la - lb * lb + dist * dist) / (2 * dist), h = Math.sqrt(Math.max(0, la * la - x * x));
+    const e2 = s.clone().addScaledVector(dir, x).addScaledVector(pole, h);
+    const tgt = s.clone().addScaledVector(dir, dist);
+    const turn = (bone: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3) => {
+      const q = new THREE.Quaternion().setFromUnitVectors(from.normalize(), to.normalize());
+      const world = q.multiply(wq(bone));
+      bone.quaternion.copy((bone.parent ? wq(bone.parent) : new THREE.Quaternion()).invert().multiply(world));
+      bone.updateMatrixWorld(true);
+    };
+    turn(S, e.clone().sub(s), e2.clone().sub(s));
+    const e3 = wp(E);
+    turn(E, wp(H).sub(e3), tgt.clone().sub(e3));
+    if (A.handQ) H.quaternion.copy(wq(E).invert().multiply(A.handQ));
+    else if (A.keep === 'world') H.quaternion.copy(wq(E).invert().multiply(handW));
+    if (A.lay !== null) {
+      // lay the hand flat: fingers level (with the given slope), then roll so the knuckles line up side by side
+      const mid = this.bones.get('middle_01_' + side), ix = this.bones.get('index_01_' + side), pk = this.bones.get('pinky_01_' + side);
+      if (mid && ix && pk) {
+        H.updateMatrixWorld(true);
+        const hw = wp(H), fing = wp(mid).sub(hw).normalize();
+        const want = fing.clone().setY(0);
+        if (want.lengthSq() > 1e-4) {
+          want.normalize().setY(A.lay).normalize();
+          const q1 = new THREE.Quaternion().setFromUnitVectors(fing, want);
+          const side3 = wp(ix).sub(wp(pk)).applyQuaternion(q1);
+          const flat = side3.clone().addScaledVector(want, -side3.dot(want));
+          const level = flat.clone().setY(0).addScaledVector(want, -flat.clone().setY(0).dot(want));
+          let q2 = new THREE.Quaternion();
+          if (flat.lengthSq() > 1e-6 && level.lengthSq() > 1e-6) q2 = new THREE.Quaternion().setFromUnitVectors(flat.normalize(), level.normalize());
+          const worldNow = q2.multiply(q1).multiply(wq(H));
+          H.quaternion.copy(wq(E).invert().multiply(worldNow));
+        }
+      }
+    }
+    S.quaternion.copy(keep[0].slerp(S.quaternion, A.w));
+    E.quaternion.copy(keep[1].slerp(E.quaternion, A.w));
+    H.quaternion.copy(keep[2].slerp(H.quaternion, A.w));
+    S.updateMatrixWorld(true);
+  }
   // a calm, living layer on top of the clips: breathing, a soft look-around, chin slightly up
   calm = 1;
   private life = 0;
   static tune = { chinAxis: 'x', chin: -0.2, lookAxis: 'y', look: 0.16, breathAxis: 'x', breath: 0.018 };
   lying = false; // straight legs for lying in bed
+  pillow = 0.62; // how far the neck bends forward to rest the head on a pillow (radians, split neck/head)
+  asleep = 0; // 0..1 the face turns a little to the side
   private rest = new Map<string, THREE.Quaternion>();
   private legRest = new Map<string, THREE.Quaternion>();
   private pelvisRest = new THREE.Vector3();
@@ -690,6 +775,15 @@ export class Human {
       for (const c of this.hand.curl) { const b = this.bones.get(c.bone); if (b) b.quaternion.multiply(this.tmp.q.setFromAxisAngle(c.axis, c.angle * this.grip)); }
     }
     this.life += dt;
+    if (this.lying) {
+      const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
+      const neck = this.bones.get('neck_01'), head = this.bones.get('Head'), chest = this.bones.get('spine_03'), belly = this.bones.get('spine_01');
+      if (neck) neck.rotateOnAxis(X, this.pillow * 0.55);
+      if (head) { head.rotateOnAxis(X, this.pillow * 0.45); head.rotateOnAxis(Y, 0.22 * this.asleep); }
+      const b = Math.sin(this.life * 1.45);
+      if (chest) chest.rotateOnAxis(X, b * 0.014);
+      if (belly) belly.rotateOnAxis(X, -b * 0.008);
+    }
     if (this.calm > 0 && !this.lying) {
       const T = Human.tune, k = this.calm, t = this.life;
       const head = this.bones.get('Head'), neck = this.bones.get('neck_01'), chest = this.bones.get('spine_03');
@@ -702,6 +796,8 @@ export class Human {
     const h = this.bones.get('Head');
     if (h && this.look.head !== 1) h.scale.setScalar(this.look.head);
     if (this.carry > 0.001 || this.reach > 0.001) this.reachToMouth();
+    this.armTo('l');
+    this.armTo('r');
   }
 }
 
@@ -727,6 +823,27 @@ export function calmIdle(clips: THREE.AnimationClip[]) {
   const tracks = base.tracks.filter((t) => { const b = t.name.split('.')[0]; return !arm.test(b) && !leg.test(b); });
   tracks.push(...hold(walk, walk.duration * 0.25, arm), ...hold(land, land.duration, leg));
   return new THREE.AnimationClip('Idle_Calm', base.duration, tracks);
+}
+
+// Lying on the back: the body straight as modelled (spine, legs, head) with the calm idle's relaxed arms, so on
+// a mattress the back, hips and calves all rest flat instead of keeping a standing posture's curve.
+export function lieBack(clips: THREE.AnimationClip[], body: THREE.Object3D) {
+  const calm = clips.find((c) => c.name === 'Idle_Calm');
+  if (!calm) return null;
+  const arm = /^(clavicle|upperarm|lowerarm|hand|index|middle|ring|pinky|thumb)/;
+  const D = 4;
+  const tracks: THREE.KeyframeTrack[] = [];
+  body.traverse((o) => {
+    if (!(o as THREE.Bone).isBone || arm.test(o.name)) return;
+    const q = o.quaternion;
+    tracks.push(new THREE.QuaternionKeyframeTrack(o.name + '.quaternion', [0, D], [q.x, q.y, q.z, q.w, q.x, q.y, q.z, q.w]));
+    if (o.name === 'pelvis' || o.name === 'root') {
+      const p = o.position;
+      tracks.push(new THREE.VectorKeyframeTrack(o.name + '.position', [0, D], [p.x, p.y, p.z, p.x, p.y, p.z]));
+    }
+  });
+  for (const t of calm.tracks) if (arm.test(t.name.split('.')[0])) tracks.push(t.clone());
+  return new THREE.AnimationClip('Lie_Back', D, tracks);
 }
 
 // Remove root motion so the avatar walks in place and the game moves it.
@@ -763,5 +880,7 @@ export async function loadPeople(url: string): Promise<Sources> {
   });
   const calm = calmIdle(clips);
   if (calm) clips.push(calm);
+  const lie = lieBack(clips, hold('body_m'));
+  if (lie) clips.push(lie);
   return { bodies: { m: hold('body_m'), f: hold('body_f') }, hair, clips };
 }
