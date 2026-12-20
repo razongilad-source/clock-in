@@ -11,9 +11,10 @@ import {
 import { FrankRuhlLibre_500Medium } from '@expo-google-fonts/frank-ruhl-libre';
 import { C, F, applyScheme, isDark } from './src/theme';
 import {
-  Data, DayMap, Deal, Job, JOB_COLORS, Milestone, OffKind, OffMap, Payslips, Settings, Shift, loadAll, newJob, saveBreaks, saveDeals, saveJobs,
-  saveMilestones, saveOff, savePayslips, saveSettings, saveShifts, saveTips,
+  Account, Data, DayMap, Deal, Expense, Holding, Job, JOB_COLORS, Milestone, OffKind, OffMap, Payslips, Profile, Settings, Shift, loadAll, newJob, saveBreaks, saveDeals, saveJobs,
+  saveMilestones, saveOff, savePayslips, saveProfile, saveSettings, saveShifts, saveTips,
 } from './src/store';
+import { ACCTS, CATS, KINDS, acctOf, ageOf, daysSince, kindOf, overview, thisYm } from './src/profile';
 import { Celebrate, Celebration, restyleCelebrate } from './src/Celebrate';
 import { nextTarget, upcomingAlerts } from './src/alerts';
 import {
@@ -37,9 +38,9 @@ import { quoteOfDay } from './src/quotes';
 import { TimeWheel, restyleWheel } from './src/Wheel';
 import { Dial, Toast, restyleDial } from './src/Dial';
 
-type Tab = 'clock' | 'month' | 'settings';
-const TABS: Tab[] = ['clock', 'month', 'settings'];
-const tabLabel = (t: Tab) => (t === 'clock' ? tx('Clock', 'שעון') : t === 'month' ? tx('Month', 'חודש') : tx('Settings', 'הגדרות'));
+type Tab = 'clock' | 'month' | 'me' | 'settings';
+const TABS: Tab[] = ['clock', 'month', 'me', 'settings'];
+const tabLabel = (t: Tab) => (t === 'clock' ? tx('Clock', 'שעון') : t === 'month' ? tx('Month', 'חודש') : t === 'me' ? tx('Me', 'אני') : tx('Settings', 'הגדרות'));
 const NATIVE = Platform.OS !== 'web';
 const FORGOT_AFTER = 12 * 3600000;
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -58,6 +59,7 @@ type Store = Data & {
   commitOff: (o: OffMap) => void;
   commitPayslips: (p: Payslips) => void;
   commitDeals: (d: Deal[]) => void;
+  commitProfile: (p: Profile) => void;
   reload: () => Promise<void>;
 };
 
@@ -148,6 +150,7 @@ function Root() {
     commitOff: o => { setData(d => d && { ...d, off: o }); saveOff(o); },
     commitPayslips: p => { setData(d => d && { ...d, payslips: p }); savePayslips(p); },
     commitDeals: l => { setData(d => d && { ...d, deals: l }); saveDeals(l); },
+    commitProfile: p => { setData(d => d && { ...d, profile: p }); saveProfile(p); },
     reload: async () => { setData(await loadAll()); },
   }, [data]);
 
@@ -161,6 +164,7 @@ function Root() {
       <View style={{ flex: 1, paddingTop: insets.top + 6 }}>
         {tab === 'clock' && <ClockScreen s={store} now={now} goSettings={() => setTab('settings')} />}
         {tab === 'month' && <MonthScreen key={goalFocus} s={store} now={now} editGoal={goalFocus > 0} />}
+        {tab === 'me' && <MeScreen s={store} now={now} />}
         {tab === 'settings' && <SettingsScreen s={store} now={now} />}
       </View>
       <View style={[styles.tabBar, { paddingBottom: insets.bottom + 10 }]}>
@@ -673,8 +677,8 @@ function MonthScreen({ s, now, editGoal }: { s: Store; now: number; editGoal?: b
                 {sum.deals > 0 && <Line left={tx('Deals', 'עסקאות')} right={mk.on ? '' : `+${money(sum.deals)}`} />}
                 <Line left={tx('Estimated net', 'נטו משוער')} strong right={mk.money(net.net, '')} />
                 <Text style={styles.note}>
-                  {tx(`2026 rates. Credit points: ${s.settings.points} as a resident${net.points.soldier ? `, plus 2 as a discharged soldier until ${monthName(s.settings.soldierTo)}` : ''}. Weekly overtime past 42 hours isn't counted. Your payslip has the final numbers.`,
-                    `לפי שיעורי 2026. נקודות זיכוי: ${s.settings.points} כתושב${net.points.soldier ? `, ועוד 2 כחייל משוחרר עד ${monthName(s.settings.soldierTo)}` : ''}. שעות נוספות שבועיות מעל 42 לא נספרות. המספרים הסופיים בתלוש.`)}
+                  {tx(`2026 rates. Credit points: ${s.settings.points} as a resident${net.points.soldier ? `, plus 2 as a discharged soldier until ${monthName(s.settings.soldierTo)}` : ''}${net.points.degree ? ', plus 1 for your degree' : ''}. Weekly overtime past 42 hours isn't counted. Your payslip has the final numbers.`,
+                    `לפי שיעורי 2026. נקודות זיכוי: ${s.settings.points} כתושב${net.points.soldier ? `, ועוד 2 כחייל משוחרר עד ${monthName(s.settings.soldierTo)}` : ''}${net.points.degree ? ', ועוד 1 על התואר' : ''}. שעות נוספות שבועיות מעל 42 לא נספרות. המספרים הסופיים בתלוש.`)}
                 </Text>
               </View>
             )}
@@ -1417,6 +1421,491 @@ function DateField({ value, today, onChange }: { value: string; today: string; o
   );
 }
 
+/* ---------------- Me ---------------- */
+
+// Typed money: keeps the text while typing, reports a number.
+function AmountInput({ value, onValue, label, width = 110, placeholder = '0' }: {
+  value: number; onValue: (n: number) => void; label: string; width?: number; placeholder?: string;
+}) {
+  const [v, setV] = useState(value ? String(value) : '');
+  return (
+    <View style={styles.amountWrap}>
+      <Text style={styles.amountCur}>₪</Text>
+      <TextInput value={v} keyboardType="decimal-pad" placeholder={placeholder} placeholderTextColor={C.soft} accessibilityLabel={label}
+        onChangeText={t => { setV(t); const n = num(t.replace(/,/g, '')); onValue(Number.isFinite(n) ? Math.max(0, n) : 0); }}
+        style={[styles.fieldSm, { width, textAlign: 'center' }]} />
+    </View>
+  );
+}
+
+function Pick<T extends string>({ items, value, onPick }: { items: { key: T; label: string; color?: string }[]; value: T; onPick: (k: T) => void }) {
+  return (
+    <View style={styles.pickRow}>
+      {items.map(it => {
+        const on = it.key === value;
+        return (
+          <Pressable key={it.key} onPress={() => { tap(); onPick(it.key); }} accessibilityRole="radio" accessibilityState={{ selected: on }}
+            style={[styles.dayChip, on && { backgroundColor: it.color ?? C.sun }]}>
+            <Text style={[styles.dayChipTxt, on && { color: C.onBright }]}>{it.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+// One editing card for an expense, an investment or an account.
+function EditCard({ title, children, canSave, onSave, onCancel, onDelete, what }: {
+  title: string; children: React.ReactNode; canSave: boolean; onSave: () => void; onCancel: () => void; onDelete?: () => void; what: string;
+}) {
+  const [ask, setAsk] = useState(false);
+  return (
+    <View style={styles.editCard}>
+      <Text style={styles.editTitle}>{title}</Text>
+      {children}
+      <View style={styles.btnRow}>
+        <Pressable onPress={() => { if (!canSave) return; cheer(); onSave(); }} accessibilityRole="button" accessibilityState={{ disabled: !canSave }}
+          style={[styles.smallBtn, { flex: 1, backgroundColor: C.mint }, !canSave && { opacity: 0.45 }]}>
+          <Text style={[styles.smallBtnTxt, { color: C.onBright }]}>{tx('Save', 'שמור')}</Text>
+        </Pressable>
+        <Pressable onPress={() => { tap(); onCancel(); }} accessibilityRole="button" style={[styles.smallBtn, { flex: 1 }]}>
+          <Text style={styles.smallBtnTxt}>{tx('Cancel', 'ביטול')}</Text>
+        </Pressable>
+      </View>
+      {onDelete && !ask && (
+        <Pressable onPress={() => { tap(); setAsk(true); }} accessibilityRole="button" style={{ alignSelf: 'center', marginTop: 10 }}>
+          <Text style={styles.deleteLink}>{tx('Delete', 'מחק')}</Text>
+        </Pressable>
+      )}
+      {onDelete && ask && <ConfirmDelete what={what} onYes={onDelete} onNo={() => setAsk(false)} />}
+    </View>
+  );
+}
+
+function ExpenseForm({ e, onSave, onCancel, onDelete }: { e: Expense; onSave: (e: Expense) => void; onCancel: () => void; onDelete?: () => void }) {
+  const [x, setX] = useState(e);
+  return (
+    <EditCard title={onDelete ? tx('Edit expense', 'עריכת הוצאה') : tx('New expense', 'הוצאה חדשה')} canSave={!!x.name.trim() && x.amount > 0}
+      onSave={() => onSave({ ...x, name: x.name.trim() })} onCancel={onCancel} onDelete={onDelete}
+      what={tx(`Delete ${e.name}?`, `למחוק את ${e.name}?`)}>
+      <TextInput value={x.name} onChangeText={t => setX({ ...x, name: t })} placeholder={tx('What is it? Rent, gym, Spotify', 'מה זה? שכירות, חדר כושר, ספוטיפיי')}
+        placeholderTextColor={C.soft} style={[styles.fieldSm, styles.nameField]} maxLength={40} accessibilityLabel={tx('Expense name', 'שם ההוצאה')} />
+      <View style={styles.toggleRow}>
+        <AmountInput value={x.amount} onValue={n => setX(v => ({ ...v, amount: n }))} label={tx('Amount', 'סכום')} />
+        <Pick items={[{ key: 'month', label: tx('a month', 'בחודש') }, { key: 'year', label: tx('a year', 'בשנה') }]} value={x.freq} onPick={f => setX({ ...x, freq: f })} />
+      </View>
+      <Pick items={CATS.map(c => ({ key: c.key, label: `${c.icon} ${tx(c.en, c.he)}`, color: c.color }))} value={x.cat} onPick={c => setX({ ...x, cat: c })} />
+    </EditCard>
+  );
+}
+
+function HoldingForm({ h, onSave, onCancel, onDelete }: { h: Holding; onSave: (h: Holding) => void; onCancel: () => void; onDelete?: () => void }) {
+  const [x, setX] = useState(h);
+  return (
+    <EditCard title={onDelete ? tx('Update investment', 'עדכון השקעה') : tx('New investment', 'השקעה חדשה')} canSave={!!x.name.trim() && x.value > 0}
+      onSave={() => onSave({ ...x, name: x.name.trim(), updated: x.value !== h.value || x.cost !== h.cost || !h.updated ? new Date().toISOString() : h.updated })}
+      onCancel={onCancel} onDelete={onDelete} what={tx(`Delete ${h.name}?`, `למחוק את ${h.name}?`)}>
+      <TextInput value={x.name} onChangeText={t => setX({ ...x, name: t })} placeholder={tx('Name or ticker: S&P 500, NVDA, TEVA', 'שם או סימול: S&P 500, NVDA, טבע')}
+        placeholderTextColor={C.soft} style={[styles.fieldSm, styles.nameField]} maxLength={40} accessibilityLabel={tx('Investment name', 'שם ההשקעה')} />
+      <Pick items={KINDS.map(k => ({ key: k.key, label: tx(k.en, k.he), color: k.color }))} value={x.kind} onPick={k => setX({ ...x, kind: k })} />
+      <View style={styles.toggleRow}>
+        <Text style={styles.toggleTxt}>{tx('Worth now', 'שווה עכשיו')}</Text>
+        <AmountInput value={x.value} onValue={n => setX(v => ({ ...v, value: n }))} label={tx('Worth now', 'שווה עכשיו')} width={120} />
+      </View>
+      <View style={styles.toggleRow}>
+        <Text style={styles.toggleTxt}>{tx('You put in', 'השקעת')}</Text>
+        <AmountInput value={x.cost} onValue={n => setX(v => ({ ...v, cost: n }))} label={tx('Amount put in', 'הסכום שהשקעת')} width={120} />
+      </View>
+      <Text style={styles.toggleHint}>{tx('In shekels, from your broker app. What you put in shows your gain or loss.', 'בשקלים, מאפליקציית הברוקר. הסכום שהשקעת מראה כמה הרווחת או הפסדת.')}</Text>
+    </EditCard>
+  );
+}
+
+function AccountForm({ a, onSave, onCancel, onDelete }: { a: Account; onSave: (a: Account) => void; onCancel: () => void; onDelete?: () => void }) {
+  const [x, setX] = useState(a);
+  const debt = x.kind === 'debt';
+  return (
+    <EditCard title={onDelete ? tx('Update', 'עדכון') : tx('Add money you hold or owe', 'הוסף כסף שיש לך או שאתה חייב')} canSave={x.amount > 0}
+      onSave={() => onSave({ ...x, name: x.name.trim() || tx(acctOf(x.kind).en, acctOf(x.kind).he), monthly: debt ? x.monthly : 0, updated: new Date().toISOString() })}
+      onCancel={onCancel} onDelete={onDelete} what={tx(`Delete ${a.name}?`, `למחוק את ${a.name}?`)}>
+      <Pick items={ACCTS.map(k => ({ key: k.key, label: `${k.icon} ${tx(k.en, k.he)}` }))} value={x.kind} onPick={k => setX({ ...x, kind: k })} />
+      <TextInput value={x.name} onChangeText={t => setX({ ...x, name: t })} placeholder={tx('Name, like Leumi or Meitav (optional)', 'שם, כמו לאומי או מיטב (לא חובה)')}
+        placeholderTextColor={C.soft} style={[styles.fieldSm, styles.nameField]} maxLength={40} accessibilityLabel={tx('Name', 'שם')} />
+      <View style={styles.toggleRow}>
+        <Text style={styles.toggleTxt}>{debt ? tx('Left to pay', 'נשאר לשלם') : tx('Balance', 'יתרה')}</Text>
+        <AmountInput value={x.amount} onValue={n => setX(v => ({ ...v, amount: n }))} label={debt ? tx('Left to pay', 'נשאר לשלם') : tx('Balance', 'יתרה')} width={120} />
+      </View>
+      {debt && (
+        <View style={styles.toggleRow}>
+          <Text style={styles.toggleTxt}>{tx('Monthly payment', 'תשלום חודשי')}</Text>
+          <AmountInput value={x.monthly} onValue={n => setX(v => ({ ...v, monthly: n }))} label={tx('Monthly payment', 'תשלום חודשי')} width={120} />
+        </View>
+      )}
+      {(x.kind === 'pension' || x.kind === 'study') && (
+        <Text style={styles.toggleHint}>{tx('Long-term money: it counts in your net worth, not in the savings goal.', 'כסף לטווח ארוך: נספר בשווי הנקי, לא ביעד החיסכון.')}</Text>
+      )}
+    </EditCard>
+  );
+}
+
+// Income split into where it goes: each expense category, loan payments, and what is left.
+function FlowBar({ income, parts, left }: { income: number; parts: { color: string; v: number }[]; left: number }) {
+  const total = Math.max(income, parts.reduce((a, p) => a + p.v, 0), 1);
+  return (
+    <View style={styles.flowBar} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      {parts.map((p, i) => p.v > 0 && <View key={i} style={{ flex: p.v / total, backgroundColor: p.color }} />)}
+      {left > 0 && <View style={{ flex: left / total, backgroundColor: C.mint }} />}
+    </View>
+  );
+}
+
+// Net worth at the end of each month, as small columns.
+function Spark({ history, now }: { history: Record<string, number>; now: number }) {
+  const keys = Object.keys(history).sort().slice(-12);
+  if (keys.length < 2) return null;
+  const vals = keys.map(k => history[k]);
+  const max = Math.max(...vals.map(Math.abs), 1);
+  const cur = thisYm(now);
+  return (
+    <View style={styles.spark} accessibilityLabel={tx('Net worth by month', 'שווי נקי לפי חודש')}>
+      {keys.map((k, i) => (
+        <View key={k} style={styles.sparkCol}>
+          <View style={[styles.sparkBar, { height: 6 + 44 * Math.abs(vals[i]) / max, backgroundColor: vals[i] < 0 ? C.coral : k === cur ? C.sun : C.mint }]} />
+          <Text style={styles.sparkLbl}>{monthShort(+k.slice(5) - 1).slice(0, 3)}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function BirthField({ value, onValue }: { value: string; onValue: (iso: string) => void }) {
+  const [v, setV] = useState(value ? value.split('-').reverse().join('/') : '');
+  const [bad, setBad] = useState(false);
+  const save = (t: string) => {
+    setV(t);
+    if (!t.trim()) { setBad(false); onValue(''); return; }
+    const m = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/.exec(t.trim());
+    const d = m && new Date(+m[3], +m[2] - 1, +m[1]);
+    const ok = !!d && d.getDate() === +m![1] && d.getMonth() === +m![2] - 1 && +m![3] > 1920 && d.getTime() < Date.now();
+    setBad(!ok);
+    if (ok) onValue(`${m![3]}-${pad(+m![2])}-${pad(+m![1])}`);
+  };
+  return (
+    <>
+      <View style={styles.toggleRow}>
+        <Text style={styles.toggleTxt}>{tx('Birthday', 'תאריך לידה')}</Text>
+        <TextInput value={v} onChangeText={save} placeholder={tx('DD/MM/YYYY', 'יי/חח/שששש')} placeholderTextColor={C.soft}
+          keyboardType="numbers-and-punctuation" style={[styles.fieldSm, { width: 150, textAlign: 'center' }]} accessibilityLabel={tx('Birthday', 'תאריך לידה')} />
+      </View>
+      {bad && <Text style={[styles.toggleHint, { color: C.coral }]}>{tx('Write the date like 03/05/2002.', 'כתוב את התאריך כך: 03/05/2002.')}</Text>}
+    </>
+  );
+}
+
+function MeScreen({ s, now }: { s: Store; now: number }) {
+  const p = s.profile;
+  const mk = maskFor(s);
+  const M = (n: number, label = '•••') => mk.money(n, label);
+  const o = overview(s, p, now);
+  const [edit, setEdit] = useState<{ kind: 'exp' | 'hold' | 'acct'; id: string } | null>(null);
+  const [aboutOpen, setAboutOpen] = useState(!s.settings.birth);
+  const [goalOpen, setGoalOpen] = useState(false);
+  const [goalBy, setGoalBy] = useState(() => { const [y, m] = p.goalBy.split('-'); return `${m}/${y}`; });
+  const commit = (patch: Partial<Profile>) => s.commitProfile({ ...p, ...patch });
+  const set = (patch: Partial<Settings>) => s.commitSettings({ ...s.settings, ...patch });
+  const age = ageOf(s.settings.birth, now);
+  const year = new Date(now).getFullYear();
+  const ym = thisYm(now);
+  const worth = Math.round(o.worth);
+  const hasMoney = p.accounts.length > 0 || p.holdings.length > 0;
+
+  // Remember this month's net worth, for the history columns.
+  React.useEffect(() => {
+    if (!hasMoney || p.history[ym] === worth) return;
+    commit({ history: { ...p.history, [ym]: worth } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [worth, ym, hasMoney]);
+
+  const upsert = <T extends { id: string }>(list: T[], item: T) => (list.some(x => x.id === item.id) ? list.map(x => (x.id === item.id ? item : x)) : [...list, item]);
+  const close = () => setEdit(null);
+  const open = (kind: 'exp' | 'hold' | 'acct', id: string) => { tap(); setEdit({ kind, id }); };
+  const isOpen = (kind: string, id: string) => edit?.kind === kind && edit.id === id;
+
+  const months = o.income.months.map(x => monthShort(x.m)).reverse();
+  const basis = !o.income.months.length ? '' : o.income.partial ? tx(`So far in ${mName(o.income.months[0].m)}, only part of a month`, `עד עכשיו ב${mName(o.income.months[0].m)}, רק חלק מהחודש`)
+    : months.length === 1 ? tx(`From ${months[0]}`, `לפי ${months[0]}`) : tx(`Average of ${months.join(', ')}`, `ממוצע ${months.join(', ')}`);
+  const onTrack = o.left >= o.need;
+  const goalPct = p.goal ? Math.min(100, Math.round((o.reachable / p.goal) * 100)) : 0;
+  const stale = p.holdings.filter(h => daysSince(h.updated, now) > 35).length;
+  const gainPct = o.cost > 0 ? (o.gain / o.cost) * 100 : 0;
+  const pct = (n: number) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(1)}%`;
+  const soldierOn = s.settings.soldier && ym <= s.settings.soldierTo;
+  const deg = s.settings.degreeEnd;
+  const cushion = Math.floor(o.safety * 10) / 10;
+  const goalText = mk.on ? `${goalPct}%` : `${money(o.reachable)} / ${money(p.goal)}`;
+  const saveGoalBy = (t: string) => {
+    setGoalBy(t);
+    const m = /^(\d{1,2})[/.](\d{4})$/.exec(t.trim());
+    if (m && +m[1] >= 1 && +m[1] <= 12) commit({ goalBy: `${m[2]}-${pad(+m[1])}` });
+  };
+
+  return (
+    <ScrollView contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
+      <View style={styles.monthHead}>
+        <Text style={styles.monthTitle} accessibilityRole="header">{s.settings.name || tx('Me', 'אני')}</Text>
+        <HideBtn s={s} />
+      </View>
+
+      {/* Who you are: feeds the age line and the tax credit points */}
+      <View style={[styles.jobCard, styles.lift, { marginTop: 4 }]}>
+        <Pressable onPress={() => { tap(); setAboutOpen(!aboutOpen); }} style={styles.goalHead} accessibilityRole="button" accessibilityState={{ expanded: aboutOpen }}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.meAge}>{age ? tx(`${age.age} years old`, `בן ${age.age}`) : tx('Add your birthday', 'הוסף תאריך לידה')}</Text>
+            {!!age && age.toBirthday <= 30 && <Text style={styles.toggleHint}>{age.toBirthday === 0 ? tx('Happy birthday! 🎂', 'יום הולדת שמח! 🎂') : tx(`Birthday in ${nDays(age.toBirthday)} 🎂`, `יום הולדת בעוד ${nDays(age.toBirthday)} 🎂`)}</Text>}
+          </View>
+          <Text style={styles.moreTxt}>{aboutOpen ? tx('Done', 'סיום') : tx('Edit', 'עריכה')}</Text>
+        </Pressable>
+        <View style={styles.pickRow}>
+          <View style={[styles.tagChip, { backgroundColor: C.lilac }]}><Text style={styles.tagTxt}>{tx(`${s.settings.points} credit points`, `${s.settings.points} נקודות זיכוי`)}</Text></View>
+          {soldierOn && <View style={[styles.tagChip, { backgroundColor: C.mint }]}><Text style={[styles.tagTxt, { color: C.onBright }]}>{tx(`+2 soldier points to ${monthName(s.settings.soldierTo)}`, `+2 חייל משוחרר עד ${monthName(s.settings.soldierTo)}`)}</Text></View>}
+          {deg >= 2023 && year <= deg + 3 && <View style={[styles.tagChip, { backgroundColor: C.sun }]}><Text style={[styles.tagTxt, { color: C.onBright }]}>{tx(`+1 degree point ${deg + 1}–${deg + 3}`, `+1 על התואר ${deg + 1}–${deg + 3}`)}</Text></View>}
+        </View>
+        {aboutOpen && (
+          <View style={{ marginTop: 6 }}>
+            <View style={styles.toggleRow}>
+              <Text style={styles.toggleTxt}>{tx('Name', 'שם')}</Text>
+              <TextInput defaultValue={s.settings.name} onChangeText={t => set({ name: t.trim() })} style={[styles.fieldSm, { width: 150, textAlign: 'center' }]}
+                maxLength={24} accessibilityLabel={tx('Name', 'שם')} />
+            </View>
+            <BirthField value={s.settings.birth} onValue={iso => set({ birth: iso })} />
+            <NumField key={`deg${deg}`} label={tx('First degree ends in', 'התואר הראשון מסתיים בשנת')} value={deg} width={90} onValue={n => set({ degreeEnd: n >= 2000 && n <= 2100 ? Math.round(n) : 0 })} />
+            <Text style={styles.toggleHint}>{tx('A first degree finished in 2023 or later gives 1 credit point in each of the 3 tax years after it, about ₪242 a month. It goes into the after-tax estimate by itself. To get it, hand form 119 to your employer.',
+              'תואר ראשון שהסתיים ב-2023 ואילך נותן נקודת זיכוי אחת בכל אחת מ-3 שנות המס שאחריו, כ-242 ₪ בחודש. היא נכנסת לבד להערכה אחרי מס. כדי לקבל אותה, מגישים למעסיק טופס 119.')}</Text>
+          </View>
+        )}
+      </View>
+
+      {/* The month: pay after tax, where it goes, what is left */}
+      <View style={[styles.totalCard, styles.lift, { marginTop: 14 }]}>
+        <Text style={styles.meKicker}>{tx('Each month', 'בכל חודש')}</Text>
+        {o.income.net > 0 ? (
+          <>
+            <Text style={[styles.totalBig, { fontSize: 38, color: o.left >= 0 ? C.mint : C.coral }, mk.on && styles.totalMasked]}>
+              {mk.on ? tx('Left to save', 'נשאר לחסוך') : o.left >= 0 ? tx(`${money(o.left)} left`, `נשאר ${money(o.left)}`) : tx(`${money(-o.left)} short`, `חסר ${money(-o.left)}`)}
+            </Text>
+            <Text style={styles.totalSmall}>{mk.on ? basis : tx(`Out of about ${money(o.income.net)} pay after tax. ${basis}.`, `מתוך כ-${money(o.income.net)} שכר אחרי מס. ${basis}.`)}</Text>
+            <FlowBar income={o.income.net} parts={[...o.byCat.map(c => ({ color: c.color, v: c.total })), { color: C.coral, v: o.repay }]} left={o.left} />
+            <View style={{ marginTop: 10, gap: 6 }}>
+              {o.byCat.map(c => (
+                <View key={c.key} style={styles.flowRow}>
+                  <View style={[styles.chipDot, { backgroundColor: c.color, borderColor: C.onDeep }]} />
+                  <Text style={styles.flowName}>{c.icon} {tx(c.en, c.he)}</Text>
+                  <Text style={styles.flowVal}>{M(c.total)}</Text>
+                </View>
+              ))}
+              {o.repay > 0 && (
+                <View style={styles.flowRow}>
+                  <View style={[styles.chipDot, { backgroundColor: C.coral, borderColor: C.onDeep }]} />
+                  <Text style={styles.flowName}>🧾 {tx('Loan payments', 'החזרי הלוואות')}</Text>
+                  <Text style={styles.flowVal}>{M(o.repay)}</Text>
+                </View>
+              )}
+              {o.left > 0 && (
+                <View style={styles.flowRow}>
+                  <View style={[styles.chipDot, { backgroundColor: C.mint, borderColor: C.onDeep }]} />
+                  <Text style={[styles.flowName, { fontFamily: F.black }]}>{tx('You keep', 'נשאר אצלך')}</Text>
+                  <Text style={[styles.flowVal, { color: C.mint }]}>{mk.on ? '•••' : `${Math.round(o.rate * 100)}%`}</Text>
+                </View>
+              )}
+            </View>
+            {!p.expenses.length && <Text style={[styles.totalSmall, { marginTop: 10 }]}>{tx('Add your fixed expenses below, and this shows what is left to save.', 'הוסף למטה את ההוצאות הקבועות, וכאן יופיע כמה נשאר לחסוך.')}</Text>}
+          </>
+        ) : (
+          <Text style={[styles.totalSmall, { fontSize: 16, marginTop: 6 }]}>{tx('Once you have a month of shifts with an hourly rate, your pay after tax shows here next to your expenses.', 'אחרי חודש של משמרות עם שכר לשעה, השכר אחרי מס יופיע כאן מול ההוצאות.')}</Text>
+        )}
+      </View>
+
+      {/* Savings goal */}
+      <View style={[styles.goalCard, styles.lift]}>
+        <View style={styles.goalHead}>
+          <Text style={styles.goalName} numberOfLines={1}>{p.goalName || tx('Savings goal', 'יעד חיסכון')}</Text>
+          <Pressable onPress={() => { tap(); setGoalOpen(!goalOpen); }} hitSlop={8} accessibilityRole="button" accessibilityState={{ expanded: goalOpen }}>
+            <Text style={styles.moreTxt}>{goalOpen ? tx('Done', 'סיום') : tx('Edit', 'עריכה')}</Text>
+          </Pressable>
+        </View>
+        <Text style={[styles.goalNum, goalText.length > 17 && { fontSize: 22 }]} numberOfLines={1}>{goalText}</Text>
+        <Bar value={o.reachable} goal={p.goal} />
+        {p.goal > 0 && o.reachable >= p.goal ? (
+          <Text style={styles.goalLine}>{tx('Goal reached! 🎉', 'הגעת ליעד! 🎉')}</Text>
+        ) : (
+          <>
+            <Text style={styles.goalLine}>{mk.on ? tx(`${o.monthsLeft} months to ${monthName(p.goalBy)}`, `${o.monthsLeft} חודשים עד ${monthName(p.goalBy)}`)
+              : tx(`${money(o.need)} a month for ${o.monthsLeft} months, until ${monthName(p.goalBy)}`, `${money(o.need)} בחודש במשך ${o.monthsLeft} חודשים, עד ${monthName(p.goalBy)}`)}</Text>
+            {o.income.net > 0 && p.expenses.length > 0 && (
+              <View style={[styles.tagChip, { backgroundColor: onTrack ? C.mint : C.coral, alignSelf: 'flex-start', marginTop: 8 }]}>
+                <Text style={[styles.tagTxt, { color: onTrack ? C.onBright : C.pure }]}>
+                  {onTrack ? tx('On track', 'בדרך ליעד') : mk.on ? tx('Behind', 'מאחור') : tx(`${money(o.need - Math.max(0, o.left))} a month short`, `חסרים ${money(o.need - Math.max(0, o.left))} בחודש`)}
+                </Text>
+              </View>
+            )}
+          </>
+        )}
+        <Text style={[styles.toggleHint, { color: C.onBright }]}>{tx('Counts bank, savings and investments.', 'נספרים בנק, חיסכון והשקעות.')}</Text>
+        {goalOpen && (
+          <View style={{ marginTop: 6 }}>
+            <View style={styles.toggleRow}>
+              <Text style={[styles.toggleTxt, { color: C.onBright }]}>{tx('Name', 'שם')}</Text>
+              <TextInput defaultValue={p.goalName} onChangeText={t => commit({ goalName: t })} maxLength={30}
+                style={[styles.fieldSm, { width: 170, textAlign: 'center', backgroundColor: C.pure, color: C.onBright }]} accessibilityLabel={tx('Goal name', 'שם היעד')} />
+            </View>
+            <View style={styles.toggleRow}>
+              <Text style={[styles.toggleTxt, { color: C.onBright }]}>{tx('Amount', 'סכום')}</Text>
+              <AmountInput value={p.goal} onValue={n => commit({ goal: Math.round(n) })} label={tx('Goal amount', 'סכום היעד')} width={130} />
+            </View>
+            <View style={styles.toggleRow}>
+              <Text style={[styles.toggleTxt, { color: C.onBright }]}>{tx('By', 'עד')}</Text>
+              <TextInput value={goalBy} onChangeText={saveGoalBy} placeholder={tx('MM/YYYY', 'חח/שששש')} placeholderTextColor={C.soft} keyboardType="numbers-and-punctuation"
+                style={[styles.fieldSm, { width: 130, textAlign: 'center', backgroundColor: C.pure, color: C.onBright }]} accessibilityLabel={tx('Goal month', 'חודש היעד')} />
+            </View>
+          </View>
+        )}
+      </View>
+
+      {/* Net worth */}
+      <View style={[styles.jobCard, styles.lift]}>
+        <Text style={styles.sectionTitle}>{tx('Net worth', 'שווי נקי')}</Text>
+        <Text style={[styles.worthBig, o.worth < 0 && { color: C.coral }]}>{hasMoney ? M(o.worth, tx('Hidden', 'מוסתר')) : '—'}</Text>
+        <Spark history={p.history} now={now} />
+        <View style={[styles.breakdown, { marginTop: 10 }]}>
+          <Line left={tx('Bank and savings', 'בנק וחיסכון')} right={M(o.cash)} />
+          <Line left={tx('Investments', 'השקעות')} right={M(o.invested)} />
+          <Line left={tx('Pension and study fund', 'פנסיה וקרן השתלמות')} right={M(o.longTerm)} />
+          {o.owed > 0 && <Line left={tx('Loans and debts', 'הלוואות וחובות')} right={mk.on ? '•••' : `−${money(o.owed)}`} />}
+        </View>
+        {o.outgo > 0 && (
+          <>
+            <Text style={[styles.toggleTxt, { marginTop: 12 }]}>
+              {tx(`Safety cushion: ${cushion.toFixed(1)} months`, `כרית ביטחון: ${cushion.toFixed(1)} חודשים`)}
+            </Text>
+            <Bar value={o.safety} goal={p.safetyMonths} />
+            <Text style={styles.toggleHint}>{cushion >= p.safetyMonths
+              ? tx(`Bank and savings cover your fixed expenses for ${p.safetyMonths}+ months. 💪`, `הבנק והחיסכון מכסים את ההוצאות הקבועות ל-${p.safetyMonths} חודשים ויותר. 💪`)
+              : tx(`How long bank and savings cover your fixed expenses. A common aim is ${p.safetyMonths} months${mk.on ? '' : `, ${money(o.outgo * p.safetyMonths)}`}.`, `כמה זמן הבנק והחיסכון מכסים את ההוצאות הקבועות. יעד מקובל הוא ${p.safetyMonths} חודשים${mk.on ? '' : `, ${money(o.outgo * p.safetyMonths)}`}.`)}</Text>
+          </>
+        )}
+      </View>
+
+      {/* Fixed expenses */}
+      <Text style={styles.meSection} accessibilityRole="header">{tx('Fixed expenses', 'הוצאות קבועות')}</Text>
+      <Text style={styles.meSub}>{p.expenses.length ? tx(`${M(o.spend)} a month, yearly ones spread over 12`, `${M(o.spend)} בחודש, הוצאות שנתיות מחולקות ל-12`) : tx('What goes out every month or every year. You type each one once.', 'מה שיוצא כל חודש או כל שנה. כל הוצאה מוקלדת פעם אחת.')}</Text>
+      <View style={[styles.listCard, styles.lift]}>
+        {CATS.filter(c => p.expenses.some(e => e.cat === c.key)).map(c => p.expenses.filter(e => e.cat === c.key).map(e => (
+          isOpen('exp', e.id) ? (
+            <ExpenseForm key={e.id} e={e} onCancel={close} onSave={x => { commit({ expenses: upsert(p.expenses, x) }); close(); }}
+              onDelete={() => { commit({ expenses: p.expenses.filter(x => x.id !== e.id) }); close(); }} />
+          ) : (
+            <Pressable key={e.id} onPress={() => open('exp', e.id)} style={styles.itemRow} accessibilityRole="button">
+              <View style={[styles.itemIcon, { backgroundColor: c.color }]}><Text style={{ fontSize: 18 }}>{c.icon}</Text></View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.itemName} numberOfLines={1}>{e.name}</Text>
+                <Text style={styles.itemSub}>{tx(c.en, c.he)}</Text>
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={styles.itemVal}>{M(e.amount)}</Text>
+                <Text style={styles.itemSub}>{e.freq === 'year' ? tx('a year', 'בשנה') : tx('a month', 'בחודש')}</Text>
+              </View>
+            </Pressable>
+          )
+        )))}
+        {isOpen('exp', 'new') ? (
+          <ExpenseForm e={{ id: uid(), name: '', amount: 0, freq: 'month', cat: 'home' }} onCancel={close} onSave={x => { commit({ expenses: [...p.expenses, x] }); close(); }} />
+        ) : (
+          <Pressable onPress={() => open('exp', 'new')} style={styles.meAdd} accessibilityRole="button"><Text style={styles.addJobTxt}>{tx('+ Add an expense', '+ הוסף הוצאה')}</Text></Pressable>
+        )}
+      </View>
+
+      {/* Investments */}
+      <Text style={styles.meSection} accessibilityRole="header">{tx('Investments', 'תיק השקעות')}</Text>
+      {p.holdings.length > 0 ? (
+        <Text style={styles.meSub}>{mk.on ? tx('Amounts are hidden', 'הסכומים מוסתרים') : `${money(o.invested)} · `}
+          {!mk.on && o.cost > 0 && <Text style={{ color: o.gain >= 0 ? C.green : C.coral, fontFamily: F.black }}>{`${o.gain >= 0 ? '+' : '−'}${money(Math.abs(o.gain))} (${pct(gainPct)})`}</Text>}
+        </Text>
+      ) : (
+        <Text style={styles.meSub}>{tx('Type what each one is worth from your broker app, and update it once a month.', 'הקלד כמה שווה כל השקעה לפי אפליקציית הברוקר, ועדכן פעם בחודש.')}</Text>
+      )}
+      {stale > 0 && (
+        <View style={styles.nudge}><Text style={styles.nudgeTxt}>{tx(`${stale === 1 ? '1 value is' : `${stale} values are`} over a month old. Tap to update from your broker app.`, `${stale === 1 ? 'ערך אחד' : `${stale} ערכים`} בני יותר מחודש. הקש כדי לעדכן מאפליקציית הברוקר.`)}</Text></View>
+      )}
+      <View style={[styles.listCard, styles.lift]}>
+        {o.invested > 0 && (
+          <>
+            <View style={[styles.flowBar, { marginTop: 4, borderColor: C.line }]}>
+              {KINDS.map(k => { const v = p.holdings.filter(h => h.kind === k.key).reduce((a, h) => a + h.value, 0); return v > 0 ? <View key={k.key} style={{ flex: v / o.invested, backgroundColor: k.color }} /> : null; })}
+            </View>
+            <View style={[styles.pickRow, { marginBottom: 6 }]}>
+              {KINDS.map(k => { const v = p.holdings.filter(h => h.kind === k.key).reduce((a, h) => a + h.value, 0); return v > 0 ? (
+                <View key={k.key} style={styles.legendItem}><View style={[styles.chipDot, { backgroundColor: k.color }]} /><Text style={styles.itemSub}>{tx(k.en, k.he)} {Math.round((v / o.invested) * 100)}%</Text></View>
+              ) : null; })}
+            </View>
+          </>
+        )}
+        {[...p.holdings].sort((a, b) => b.value - a.value).map(h => {
+          const g = h.cost > 0 ? ((h.value - h.cost) / h.cost) * 100 : null;
+          const old = daysSince(h.updated, now) > 35;
+          return isOpen('hold', h.id) ? (
+            <HoldingForm key={h.id} h={h} onCancel={close} onSave={x => { commit({ holdings: upsert(p.holdings, x) }); close(); }}
+              onDelete={() => { commit({ holdings: p.holdings.filter(x => x.id !== h.id) }); close(); }} />
+          ) : (
+            <Pressable key={h.id} onPress={() => open('hold', h.id)} style={styles.itemRow} accessibilityRole="button">
+              <View style={[styles.itemIcon, { backgroundColor: kindOf(h.kind).color }]}><Text style={styles.itemIconTxt}>{h.name.slice(0, 2).toUpperCase()}</Text></View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.itemName} numberOfLines={1}>{h.name}</Text>
+                <Text style={[styles.itemSub, old && { color: C.coral }]}>{old ? tx('Update the value', 'עדכן את הערך') : tx(`Updated ${daysSince(h.updated, now) === 0 ? 'today' : `${nDays(daysSince(h.updated, now))} ago`}`, `עודכן ${daysSince(h.updated, now) === 0 ? 'היום' : `לפני ${nDays(daysSince(h.updated, now))}`}`)}</Text>
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={styles.itemVal}>{M(h.value)}</Text>
+                {g !== null && !mk.on && <Text style={[styles.itemSub, { color: g >= 0 ? C.green : C.coral, fontFamily: F.black }]}>{pct(g)}</Text>}
+              </View>
+            </Pressable>
+          );
+        })}
+        {isOpen('hold', 'new') ? (
+          <HoldingForm h={{ id: uid(), name: '', kind: 'stock', value: 0, cost: 0, updated: '' }} onCancel={close} onSave={x => { commit({ holdings: [...p.holdings, x] }); close(); }} />
+        ) : (
+          <Pressable onPress={() => open('hold', 'new')} style={styles.meAdd} accessibilityRole="button"><Text style={styles.addJobTxt}>{tx('+ Add an investment', '+ הוסף השקעה')}</Text></Pressable>
+        )}
+      </View>
+
+      {/* Accounts and debts */}
+      <Text style={styles.meSection} accessibilityRole="header">{tx('Accounts and loans', 'חשבונות והלוואות')}</Text>
+      <Text style={styles.meSub}>{tx('Bank, savings, pension, study fund, and anything you owe.', 'בנק, חיסכון, פנסיה, קרן השתלמות, וכל מה שאתה חייב.')}</Text>
+      <View style={[styles.listCard, styles.lift]}>
+        {ACCTS.flatMap(k => p.accounts.filter(a => a.kind === k.key)).map(a => (
+          isOpen('acct', a.id) ? (
+            <AccountForm key={a.id} a={a} onCancel={close} onSave={x => { commit({ accounts: upsert(p.accounts, x) }); close(); }}
+              onDelete={() => { commit({ accounts: p.accounts.filter(x => x.id !== a.id) }); close(); }} />
+          ) : (
+            <Pressable key={a.id} onPress={() => open('acct', a.id)} style={styles.itemRow} accessibilityRole="button">
+              <View style={[styles.itemIcon, { backgroundColor: a.kind === 'debt' ? C.coral : C.lilac }]}><Text style={{ fontSize: 18 }}>{acctOf(a.kind).icon}</Text></View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.itemName} numberOfLines={1}>{a.name}</Text>
+                <Text style={styles.itemSub}>{a.kind === 'debt' && a.monthly > 0 ? tx(`${M(a.monthly)} a month`, `${M(a.monthly)} בחודש`) : tx(acctOf(a.kind).en, acctOf(a.kind).he)}</Text>
+              </View>
+              <Text style={[styles.itemVal, a.kind === 'debt' && { color: C.coral }]}>{a.kind === 'debt' && !mk.on ? `−${money(a.amount)}` : M(a.amount)}</Text>
+            </Pressable>
+          )
+        ))}
+        {isOpen('acct', 'new') ? (
+          <AccountForm a={{ id: uid(), name: '', kind: 'cash', amount: 0, monthly: 0, updated: '' }} onCancel={close} onSave={x => { commit({ accounts: [...p.accounts, x] }); close(); }} />
+        ) : (
+          <Pressable onPress={() => open('acct', 'new')} style={styles.meAdd} accessibilityRole="button"><Text style={styles.addJobTxt}>{tx('+ Add an account or loan', '+ הוסף חשבון או הלוואה')}</Text></Pressable>
+        )}
+      </View>
+      <Text style={[styles.toggleHint, { textAlign: 'center', marginTop: 14 }]}>{tx('All of this stays on this iPhone. Backups in Settings include it, so keep the backup file somewhere private.', 'כל זה נשאר באייפון הזה. הגיבוי בהגדרות כולל את זה, אז שמור את קובץ הגיבוי במקום פרטי.')}</Text>
+    </ScrollView>
+  );
+}
+
 /* ---------------- Settings ---------------- */
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -2088,6 +2577,41 @@ function makeStyles() {
     borderWidth: 3, borderColor: C.ink, borderStyle: 'dashed',
   },
   addJobTxt: { fontFamily: F.black, fontSize: 17, color: C.ink },
+  amountWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  amountCur: { fontFamily: F.black, fontSize: 18, color: C.ink },
+  pickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
+  editCard: { backgroundColor: C.field2, borderRadius: 20, padding: 12, marginVertical: 6, borderWidth: 3, borderColor: C.line },
+  editTitle: { fontFamily: F.black, fontSize: 17, color: C.ink, marginBottom: 8 },
+  nameField: { fontSize: 17, paddingVertical: 11, paddingHorizontal: 12 },
+  deleteLink: { fontFamily: F.black, fontSize: 15, color: C.coral, textDecorationLine: 'underline' },
+  meAge: { fontFamily: F.black, fontSize: 26, color: C.ink },
+  meKicker: { fontFamily: F.bold, fontSize: 15, color: C.onDeep },
+  tagChip: { paddingVertical: 5, paddingHorizontal: 10, borderRadius: 999, borderWidth: 2, borderColor: C.line },
+  tagTxt: { fontFamily: F.bold, fontSize: 13, color: C.ink },
+  flowBar: { flexDirection: 'row', height: 22, borderRadius: 11, overflow: 'hidden', borderWidth: 2, borderColor: C.onDeep, marginTop: 12, backgroundColor: 'rgba(255,255,255,0.12)' },
+  flowRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  flowName: { fontFamily: F.bold, fontSize: 14, color: C.onDeep, flex: 1 },
+  flowVal: { fontFamily: F.black, fontSize: 14, color: C.pure, fontVariant: ['tabular-nums'] },
+  goalCard: { backgroundColor: C.sun, borderRadius: 26, padding: 16, borderWidth: 3, borderColor: C.line },
+  goalName: { fontFamily: F.black, fontSize: 20, color: C.onBright, flex: 1 },
+  goalNum: { fontFamily: F.black, fontSize: 28, color: C.onBright, marginTop: 4, fontVariant: ['tabular-nums'] },
+  goalLine: { fontFamily: F.bold, fontSize: 15, color: C.onBright, marginTop: 8 },
+  worthBig: { fontFamily: F.black, fontSize: 34, color: C.green, fontVariant: ['tabular-nums'] },
+  spark: { flexDirection: 'row', alignItems: 'flex-end', gap: 4, height: 70, marginTop: 8 },
+  sparkCol: { flex: 1, alignItems: 'center', justifyContent: 'flex-end' },
+  sparkBar: { width: '70%', borderRadius: 5, borderWidth: 2, borderColor: C.line },
+  sparkLbl: { fontFamily: F.medium, fontSize: 10, color: C.soft, marginTop: 3 },
+  meSection: { fontFamily: F.black, fontSize: 24, color: C.ink, marginTop: 24 },
+  meSub: { fontFamily: F.medium, fontSize: 14, color: C.soft, marginTop: 2, lineHeight: 20 },
+  listCard: { backgroundColor: C.white, borderRadius: 26, padding: 10, marginTop: 10 },
+  itemRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, paddingHorizontal: 6, borderBottomWidth: 2, borderColor: C.lilac },
+  itemIcon: { width: 40, height: 40, borderRadius: 14, borderWidth: 2, borderColor: C.line, alignItems: 'center', justifyContent: 'center' },
+  itemIconTxt: { fontFamily: F.black, fontSize: 13, color: C.onBright },
+  itemName: { fontFamily: F.black, fontSize: 16, color: C.ink },
+  itemSub: { fontFamily: F.medium, fontSize: 12, color: C.soft },
+  itemVal: { fontFamily: F.black, fontSize: 16, color: C.ink, fontVariant: ['tabular-nums'] },
+  meAdd: { marginTop: 8, borderRadius: 18, paddingVertical: 13, alignItems: 'center', borderWidth: 3, borderColor: C.ink, borderStyle: 'dashed' },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   addDealHint: { fontFamily: F.medium, fontSize: 13, color: C.soft, marginTop: 2 },
   dealsBrief: { fontFamily: F.black, fontSize: 17, color: C.ink, marginTop: 4 },
   dealStats: { flexDirection: 'row', gap: 8, marginTop: 10 },

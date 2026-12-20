@@ -15,7 +15,9 @@ const PENSION_CREDIT = 0.35;         // tax credit on the employee's pension dep
 export function pointsFor(s: Settings, year: number, month: number) {
   const ym = `${year}-${String(month + 1).padStart(2, '0')}`;
   const soldier = s.soldier && ym >= s.soldierFrom && ym <= s.soldierTo ? 2 : 0;
-  return { base: s.points, soldier, total: s.points + soldier };
+  // A first degree finished in 2023 or later: one point in each of the three tax years after it ends.
+  const degree = s.degreeEnd >= 2023 && year > s.degreeEnd && year <= s.degreeEnd + 3 ? 1 : 0;
+  return { base: s.points, soldier, degree, total: s.points + soldier + degree };
 }
 
 export function netEstimate(payslipGross: number, cash: number, s: Settings, year: number, month: number) {

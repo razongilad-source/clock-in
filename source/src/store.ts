@@ -40,23 +40,45 @@ export type Settings = {
   lang: 'en' | 'he';        // interface language; Hebrew runs right to left
   boardOpen: boolean;       // the This month board is expanded
   theme: 'auto' | 'light' | 'dark'; // auto follows the iPhone's appearance
+  birth: string;            // YYYY-MM-DD, or ''
+  degreeEnd: number;        // year the first degree ends, 0 if not set: one credit point in each of the 3 tax years after
 };
+// The Me page (see profile.ts): typed in by hand, kept on this phone.
+export type Freq = 'month' | 'year';
+export type Cat = 'home' | 'food' | 'transport' | 'phone' | 'subs' | 'fun' | 'health' | 'study' | 'insurance' | 'other';
+export type Expense = { id: string; name: string; amount: number; freq: Freq; cat: Cat };
+export type HoldKind = 'stock' | 'etf' | 'crypto' | 'bond' | 'other';
+export type Holding = { id: string; name: string; kind: HoldKind; value: number; cost: number; updated: string };
+export type AcctKind = 'cash' | 'savings' | 'pension' | 'study' | 'debt';
+// For a debt, amount is what is left to pay and monthly is the repayment.
+export type Account = { id: string; name: string; kind: AcctKind; amount: number; monthly: number; updated: string };
+export type Profile = {
+  expenses: Expense[]; holdings: Holding[]; accounts: Account[];
+  goal: number; goalBy: string; goalName: string; // goalBy is YYYY-MM
+  safetyMonths: number;                             // emergency fund target, in months of spending
+  history: Record<string, number>;                  // net worth seen in each month, YYYY-MM
+};
+
+export const defaultProfile: Profile = {
+  expenses: [], holdings: [], accounts: [], goal: 100000, goalBy: '2027-12', goalName: 'Project 100K', safetyMonths: 3, history: {},
+};
+
 // Per-day values, key `${day}|${jobId}`
 export type DayMap = Record<string, number>;
 // What has been celebrated in each month, key YYYY-MM: the last thousand passed,
 // the goal that was checked, and whether that goal was reached.
 export type Milestone = { k: number; goal: number; goalDone: boolean };
 export type Milestones = Record<string, Milestone>;
-export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap; milestones: Milestones; off: OffMap; payslips: Payslips; deals: Deal[] };
+export type Data = { shifts: Shift[]; jobs: Job[]; settings: Settings; breaks: DayMap; tips: DayMap; milestones: Milestones; off: OffMap; payslips: Payslips; deals: Deal[]; profile: Profile };
 
-export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1', milestones: 'milestones.v1', off: 'off.v1', payslips: 'payslips.v1', deals: 'deals.v1' };
+export const KEYS = { shifts: 'shifts.v1', settings: 'settings.v1', jobs: 'jobs.v1', breaks: 'breaks.v1', tips: 'tips.v1', milestones: 'milestones.v1', off: 'off.v1', payslips: 'payslips.v1', deals: 'deals.v1', profile: 'profile.v1' };
 
 export const JOB_COLORS = ['#19D3A2', '#FF5C5C', '#4DA3FF', '#FF7AC6', '#FFC933'];
 
 export const defaultSettings: Settings = {
   name: 'Gilad', activeJobId: '', remind: true, hour: 7, minute: 30,
   goal: 0, points: 2.25, soldier: true, soldierFrom: '2025-07', soldierTo: '2028-06', pension: 0,
-  lastBackup: null, pushToken: null, privacy: false, lang: 'en', boardOpen: false, theme: 'auto',
+  lastBackup: null, pushToken: null, privacy: false, lang: 'en', boardOpen: false, theme: 'auto', birth: '', degreeEnd: 0,
 };
 
 export const jobDefaults = {
@@ -86,6 +108,7 @@ export async function loadAll(): Promise<Data> {
   const off = await read<OffMap>(KEYS.off, {});
   const payslips = await read<Payslips>(KEYS.payslips, {});
   const deals = await read<Deal[]>(KEYS.deals, []);
+  const profile: Profile = { ...defaultProfile, ...(await read<Partial<Profile>>(KEYS.profile, {})) };
 
   // v1 kept one hourly rate in settings: it becomes the first job.
   if (!jobs.length) {
@@ -102,7 +125,7 @@ export async function loadAll(): Promise<Data> {
   const { rate: _drop, ...rest } = rawSettings;
   const settings: Settings = { ...defaultSettings, ...(rest as Partial<Settings>) };
   if (!jobs.find(j => j.id === settings.activeJobId)) settings.activeJobId = jobs[0].id;
-  return { shifts, jobs, settings, breaks, tips, milestones, off, payslips, deals };
+  return { shifts, jobs, settings, breaks, tips, milestones, off, payslips, deals, profile };
 }
 
 export const saveShifts = (s: Shift[]) => AsyncStorage.setItem(KEYS.shifts, JSON.stringify(s));
@@ -114,3 +137,4 @@ export const saveOff = (o: OffMap) => AsyncStorage.setItem(KEYS.off, JSON.string
 export const savePayslips = (p: Payslips) => AsyncStorage.setItem(KEYS.payslips, JSON.stringify(p));
 export const saveDeals = (d: Deal[]) => AsyncStorage.setItem(KEYS.deals, JSON.stringify(d));
 export const saveMilestones = (m: Milestones) => AsyncStorage.setItem(KEYS.milestones, JSON.stringify(m));
+export const saveProfile = (p: Profile) => AsyncStorage.setItem(KEYS.profile, JSON.stringify(p));
