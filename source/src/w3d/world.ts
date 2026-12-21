@@ -46,7 +46,7 @@ class Nav {
   cols: number;
   rows: number;
   block: Uint8Array;
-  constructor(W: number, Dp: number, blocks: Rect[], walls: Rect[] = []) {
+  constructor(W: number, Dp: number, blocks: Rect[], walls: Rect[] = [], mask?: (x: number, z: number) => boolean) {
     this.cols = Math.ceil((W + 0.2) / CELL);
     this.rows = Math.ceil(Dp / CELL);
     this.block = new Uint8Array(this.cols * this.rows);
@@ -59,6 +59,8 @@ class Nav {
     };
     for (const b of blocks) mark(b.x0, b.x1, b.z0, b.z1);
     for (const b of walls) mark(b.x0, b.x1, b.z0, b.z1);
+    // free-form areas he must not walk on (the flower field off its path)
+    if (mask) for (let r = 0; r < this.rows; r++) for (let c = 0; c < this.cols; c++) if (mask((c + 0.5) * CELL, (r + 0.5) * CELL)) this.block[r * this.cols + c] = 1;
     // stay off the back wall and the cut edge
     mark(-1, W + 1, -1, 0.05);
     mark(-1, W + 1, Dp - 0.2, Dp + 1);
@@ -614,9 +616,10 @@ export class World3D {
     if (this.placeId === 'bar') night = 1;
     if (this.placeId === 'garden') {
       // the garden is always at golden hour: a low warm sun, a warm sky light, the grass's green bounced up
-      this.sun.intensity = 2.9; this.sun.color.set('#ffc07a');
-      this.hemi.intensity = 0.95; this.hemi.color.set('#ffdcb0'); this.hemi.groundColor.set('#6f8c4c');
-      this.fill.intensity = 0.3; this.fill.userData.base = 0.3;
+      // (a strong warm key against a cooler sky light: the contrast is what reads as golden hour)
+      this.sun.intensity = 3.3; this.sun.color.set('#ffb867');
+      this.hemi.intensity = 0.78; this.hemi.color.set('#cdd5f5'); this.hemi.groundColor.set('#7a8f4f');
+      this.fill.intensity = 0.22; this.fill.userData.base = 0.22;
       this.night = 0;
       for (const l of this.house.lamps) l.userData.target = 0;
       return;
@@ -977,10 +980,10 @@ export class World3D {
   // ---------- places ----------
   setPlace(id: PlaceId, label = '', present = true) {
     if (!this.places[id]) {
-      const p: Place & { fog?: THREE.Fog } = id === 'work' ? buildWork(this.kit, label) : id === 'garden' ? buildGarden(this.kit, label) : buildBar(this.kit, label);
+      const p: Place & { fog?: THREE.Fog; mask?: (x: number, z: number) => boolean } = id === 'work' ? buildWork(this.kit, label) : id === 'garden' ? buildGarden(this.kit, label) : buildBar(this.kit, label);
       // everything opaque casts and takes shadows, except what was marked not to cast (grass, small parts)
       p.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.Material).transparent) { m.castShadow = !m.userData.noCast; m.receiveShadow = true; } });
-      this.places[id] = { root: p.root, spots: p.spots, width: p.width, nav: new Nav(p.width, p.depth, p.blocks), screens: p.screens, night: p.night, fog: p.fog, blocks: p.blocks };
+      this.places[id] = { root: p.root, spots: p.spots, width: p.width, nav: new Nav(p.width, p.depth, p.blocks, [], p.mask), screens: p.screens, night: p.night, fog: p.fog, blocks: p.blocks };
     }
     const cur = this.places[this.placeId]!;
     const next = this.places[id]!;
@@ -994,6 +997,7 @@ export class World3D {
     this.roofMats = [];
     this.roof?.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if ((o as THREE.Mesh).isMesh && m && !this.roofMats.includes(m)) this.roofMats.push(m); });
     this.roofA = 1;
+    this.inField = false;
     this.nav = next.nav;
     this.width = next.width;
     this.screens = next.screens;
@@ -1226,6 +1230,12 @@ export class World3D {
       }
       f.mesh.castShadow = !see;
     }
+    // stepping into the flower field lowers the camera so the open sky shows; back in the garden it rises again
+    // (only at the crossing: the player can still tilt the view any way afterwards)
+    if (this.placeId === 'garden') {
+      const inF = this.avatar.root.position.x > 12.6;
+      if (inF !== this.inField) { this.inField = inF; this.pitch = THREE.MathUtils.degToRad(inF ? 17 : 34); }
+    }
     // the pergola's roof fades while he is under it (its shadow stays)
     if (this.roof) {
       const A = this.roof.userData.area, p = this.avatar.root.position;
@@ -1452,6 +1462,7 @@ export class World3D {
   private roof: THREE.Object3D | null = null;
   private roofMats: THREE.Material[] = [];
   private roofA = 1;
+  private inField = false;
   private tvMix = 0;
   private tvBlue = new THREE.Color('#8fb6ff');
   private fillWhite = new THREE.Color('#dfe6ff');

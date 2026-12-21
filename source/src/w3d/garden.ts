@@ -1,6 +1,6 @@
 // The garden behind the house, at golden hour: a lawn, a pergola over a stone patio with a seating corner he can
-// sit in, string lights, an olive tree and lavender, and a gate in the right-hand fence that will lead to the
-// flower field. Built for the iPhone: grass, pavers, stones, lights and far trees are one instanced draw each,
+// sit in, string lights, an olive tree and lavender, and a gate in the right-hand fence that opens onto a field of
+// wildflowers under a wide sky, crossed by a mown path that ends in a clearing. Built for the iPhone: grass, pavers, stones, lights and far trees are one instanced draw each,
 // small things cast no shadow, and the sky is a single dome.
 import * as THREE from 'three';
 import { Kit } from './kit';
@@ -36,7 +36,7 @@ function lawnTexture() {
 function skyDome(cx: number, cz: number) {
   const geo = new THREE.SphereGeometry(70, 40, 20);
   const pos = geo.getAttribute('position'), col: number[] = [];
-  const top = new THREE.Color('#5d73b8'), mid = new THREE.Color('#f2a873'), low = new THREE.Color('#ffd9a3'), sun = new THREE.Color('#fff1c9');
+  const top = new THREE.Color('#4a63b2'), mid = new THREE.Color('#f39a66'), low = new THREE.Color('#ffd296'), sun = new THREE.Color('#fff3cf');
   const v = new THREE.Vector3(), c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i).normalize();
@@ -44,7 +44,7 @@ function skyDome(cx: number, cz: number) {
     if (h > 0.25) c.copy(mid).lerp(top, Math.min(1, (h - 0.25) / 0.55));
     else c.copy(low).lerp(mid, h / 0.25);
     const s = Math.max(0, v.dot(GARDEN_SUN));
-    c.lerp(sun, Math.pow(s, 10) * 0.85);
+    c.lerp(sun, Math.pow(s, 8) * 0.9);
     col.push(c.r, c.g, c.b);
   }
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
@@ -133,7 +133,29 @@ function buildLavender(r: () => number) {
   return g;
 }
 
-export function buildGarden(_kit: Kit, _label: string): Place & { fog: THREE.Fog } {
+// value noise, for flower colours that come in patches as they do in a real meadow
+function noise2(x: number, z: number) {
+  const h = (i: number, j: number) => { const v = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return v - Math.floor(v); };
+  const i = Math.floor(x), j = Math.floor(z), fx = x - i, fz = z - j, u = fx * fx * (3 - 2 * fx), v = fz * fz * (3 - 2 * fz);
+  return h(i, j) * (1 - u) * (1 - v) + h(i + 1, j) * u * (1 - v) + h(i, j + 1) * (1 - u) * v + h(i + 1, j + 1) * u * v;
+}
+// distance from a point to a polyline
+function distTo(pts: number[][], x: number, z: number) {
+  let best = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i], [bx, bz] = pts[i + 1], dx = bx - ax, dz = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
+    best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t));
+  }
+  return best;
+}
+// the field's mown path, from the gate to a clearing (sampled smooth), and the clearing itself
+const FIELD_PATH = new THREE.CatmullRomCurve3([[12.0, 5.7], [13.6, 5.95], [15.4, 6.6], [17.3, 6.9], [19.0, 6.15], [20.6, 5.05], [22.3, 4.7]].map(([x, z]) => new THREE.Vector3(x, 0, z)))
+  .getPoints(48).map((v) => [v.x, v.z]);
+const CLEARING = { x: 23.6, z: 4.9, r: 1.5 };
+const PATH_HALF = 0.55;
+
+export function buildGarden(_kit: Kit, _label: string): Place & { fog: THREE.Fog; mask: (x: number, z: number) => boolean } {
   const root = new THREE.Group();
   const W = 12, D = 8.5;
   const spots: Record<string, Spot> = {};
@@ -226,6 +248,14 @@ export function buildGarden(_kit: Kit, _label: string): Place & { fog: THREE.Fog
   }
   root.add(scatter(new THREE.IcosahedronGeometry(0.11, 0), mat('#ffffff', { rough: 0.8 }), flowers));
 
+  // a low box hedge along the front of the garden: the gate is the way into the field
+  const hedge = new THREE.Group();
+  const hedgeM = mat('#4f7a36', { rough: 0.9 });
+  for (let x = 0.4; x < W; x += 1.45) hedge.add(rbox(1.5, 0.55, 0.55, hedgeM, 0.2, { x: x + 0.3, z: 8.75 }));
+  mergeStatic(hedge);
+  root.add(hedge);
+  blocks.push({ x0: -1, x1: W + 0.2, z0: 8.45, z1: 9.1 });
+
   // ---- the pergola: four posts, two beams, rafters whose shadows stripe the patio
   const wood = mat('#9b6a43', { rough: 0.6 });
   const perg = new THREE.Group();
@@ -249,10 +279,10 @@ export function buildGarden(_kit: Kit, _label: string): Place & { fog: THREE.Fog
   root.add(roof);
   // a vine along the rafters: leafy clumps, with their own (dappled) shadow
   const vine: { x: number; y: number; z: number; s: number; sy: number; color: string }[] = [];
-  for (let i = 0; i < 46; i++) {
+  for (let i = 0; i < 80; i++) {
     const t = r();
-    const onFront = i < 20;
-    vine.push({ x: onFront ? 6.3 + t * 3.8 : 6.35 + Math.floor(r() * 10) * 0.41, y: onFront ? 2.25 + r() * 0.35 : 2.6 + r() * 0.08, z: onFront ? 4.55 + (r() - 0.5) * 0.2 : 1.6 + r() * 3.0, s: 0.6 + r() * 0.7, sy: 0.6, color: ['#4e7d34', '#5f9140', '#3f6b2a'][i % 3] });
+    const onFront = i < 30;
+    vine.push({ x: onFront ? 6.3 + t * 3.8 : 6.35 + Math.floor(r() * 10) * 0.41, y: onFront ? 2.22 + r() * 0.36 : 2.6 + r() * 0.06, z: onFront ? 4.55 + (r() - 0.5) * 0.22 : 1.6 + r() * 3.0, s: 0.42 + r() * 0.45, sy: 0.5, color: ['#4e7d34', '#5f9140', '#3f6b2a', '#6a9a45'][i % 4] });
   }
   roof.add(scatter(new THREE.IcosahedronGeometry(0.17, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.8 }), vine, true));
   const climb: typeof vine = [];
@@ -312,6 +342,65 @@ export function buildGarden(_kit: Kit, _label: string): Place & { fog: THREE.Fog
     blocks.push({ x0: x - 0.3, x1: x + 0.3, z0: z - 0.3, z1: z + 0.3 });
   }
 
+  // ---- the flower field beyond the gate: a mown path to a clearing, wildflowers in patches of colour all around,
+  // running on into the haze. Blooms and stems are one draw each and cast no shadow.
+  const dryM = new THREE.MeshStandardMaterial({ color: '#c9b47e', roughness: 1, polygonOffset: true, polygonOffsetFactor: -1 });
+  {
+    const pos: number[] = [], idx: number[] = [];
+    FIELD_PATH.forEach(([x, z], i) => {
+      const [ax, az] = FIELD_PATH[Math.max(0, i - 1)], [bx, bz] = FIELD_PATH[Math.min(FIELD_PATH.length - 1, i + 1)];
+      const l = Math.hypot(bx - ax, bz - az) || 1, nx = -(bz - az) / l, nz = (bx - ax) / l;
+      pos.push(x + nx * PATH_HALF, 0.006, z + nz * PATH_HALF, x - nx * PATH_HALF, 0.006, z - nz * PATH_HALF);
+      if (i) { const k = i * 2; idx.push(k - 2, k, k - 1, k - 1, k, k + 1); }
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    const path = new THREE.Mesh(g, dryM);
+    path.receiveShadow = true; path.userData.noCast = true;
+    root.add(path);
+    const clear = new THREE.Mesh(new THREE.CircleGeometry(CLEARING.r, 40), dryM);
+    clear.rotation.x = -Math.PI / 2; clear.position.set(CLEARING.x, 0.006, CLEARING.z);
+    clear.receiveShadow = true; clear.userData.noCast = true;
+    root.add(clear);
+  }
+  const offPath = (x: number, z: number, m: number) => distTo(FIELD_PATH, x, z) > PATH_HALF + m && Math.hypot(x - CLEARING.x, z - CLEARING.z) > CLEARING.r + m;
+  const palette = ['#e03c31', '#f5f1e6', '#f2c641', '#9a78d4', '#5f86e0', '#f08bb5'];
+  const blooms: { x: number; y: number; z: number; ry: number; s: number; sy: number; color: string }[] = [];
+  const stems: { x: number; y: number; z: number; ry: number; rx: number; s: number; sy: number; color: string }[] = [];
+  const addFlower = (x: number, z: number, big: number) => {
+    const n = noise2(x * 0.35, z * 0.35), k = Math.floor(n * palette.length * 0.999);
+    const color = r() < 0.18 ? palette[Math.floor(r() * palette.length)] : palette[k];
+    const h = (0.16 + r() * 0.24) * big;
+    blooms.push({ x, y: h, z, ry: r() * 3, s: (1.0 + r() * 0.7) * big, sy: 0.6, color });
+    stems.push({ x, y: 0, z, ry: r() * 3, rx: (r() - 0.5) * 0.3, s: big, sy: h / big, color: '#86ad50' });
+  };
+  // near: where he walks (x 12.3 - 26.5, z 0.2 - 12.5), dense, never on the path
+  for (let n = 0; n < 13000;) { const x = 12.35 + r() * 14.2, z = 0.25 + r() * 12.3; if (!offPath(x, z, 0.05)) continue; addFlower(x, z, 1); n++; }
+  // and the meadow's own grass between the flowers, a little taller than the lawn's
+  for (let n = 0; n < 7000;) {
+    const x = 12.35 + r() * 14.2, z = 0.25 + r() * 12.3;
+    if (!offPath(x, z, 0.02)) continue;
+    stems.push({ x, y: 0, z, ry: r() * 3, rx: (r() - 0.5) * 0.5, s: 1.3, sy: (0.12 + r() * 0.16) / 1.3, color: ['#7aa843', '#8fb653', '#a3b95c'][n % 3] }); n++;
+  }
+  // far: on into the haze behind and beside it, sparser and larger so they still read from afar
+  for (let n = 0; n < 6000;) {
+    const x = 12 + r() * 36, z = -24 + r() * 42;
+    if (x < 26.6 && z > 0.2 && z < 12.6) continue;
+    if (x < 13 && z > -0.5) continue;
+    addFlower(x, z, 1.7 + r() * 0.8); n++;
+  }
+  root.add(scatter(new THREE.OctahedronGeometry(0.035, 0), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.7 }), blooms));
+  root.add(scatter(blade, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, side: THREE.DoubleSide }), stems));
+  root.userData.fieldPath = FIELD_PATH;
+  root.userData.clearing = CLEARING;
+  // low hills on the horizon, behind the field
+  const hills: { x: number; y: number; z: number; s: number; sy: number; color: string }[] = [];
+  for (let i = 0; i < 7; i++) hills.push({ x: -10 + i * 10 + r() * 4, y: -4, z: -38 - r() * 6, s: 9 + r() * 5, sy: 0.55, color: ['#8fa35e', '#a0ad66', '#7f9654'][i % 3] });
+  const hillM = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+  root.add(scatter(new THREE.IcosahedronGeometry(1, 2), hillM, hills));
+
   // ---- far away: a line of trees and low hills in the haze
   const far: { x: number; y: number; z: number; s: number; sy: number; color: string }[] = [];
   for (let i = 0; i < 46; i++) {
@@ -321,15 +410,21 @@ export function buildGarden(_kit: Kit, _label: string): Place & { fog: THREE.Fog
   }
   const treeGeo = new THREE.IcosahedronGeometry(1, 1);
   treeGeo.translate(0, 0.8, 0);
-  root.add(scatter(treeGeo, new THREE.MeshLambertMaterial({ color: '#ffffff' }), far));
+  root.add(scatter(treeGeo, new THREE.MeshLambertMaterial({ color: '#ffffff' }), far.filter((_, i) => i % 3)));
+  // tall slim cypresses among them, as along a Mediterranean field
+  const cyp = new THREE.ConeGeometry(0.55, 1, 8);
+  cyp.translate(0, 0.5, 0);
+  root.add(scatter(cyp, new THREE.MeshLambertMaterial({ color: '#ffffff' }), far.filter((_, i) => !(i % 3)).map((t) => ({ ...t, s: 1.4 + r() * 0.6, sy: 4 + r() * 2, color: '#3f5f37' }))));
 
   root.add(skyDome(W / 2, D / 2));
-  const fog = new THREE.Fog('#f4c896', 22, 62);
+  const fog = new THREE.Fog('#f2c08c', 24, 70);
 
   // everything static that the iPhone should not have to redo each frame
   root.traverse((o) => { o.matrixAutoUpdate = o === root; o.updateMatrix(); });
   root.updateMatrixWorld(true);
-  return { id: 'garden', root, spots, blocks, width: W, depth: D, screens: [], lamps: [], night: false, fog };
+  // where he may walk: the garden (fences and hedge are blocks) and, beyond the gate, only the path and the clearing
+  const mask = (x: number, z: number) => x > W + 0.25 && offPath(x, z, -0.12);
+  return { id: 'garden', root, spots, blocks, width: 26.6, depth: 12.4, screens: [], lamps: [], night: false, fog, mask };
 }
 
 function mergeGeos(gs: THREE.BufferGeometry[]) {
