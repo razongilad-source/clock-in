@@ -1,4 +1,4 @@
-// The two workplaces: the harness test station at Sabag, and the Friday-night bar.
+// The two workplaces: an electronics test station, and the Friday-night bar.
 import * as THREE from 'three';
 import { Kit, KK } from './kit';
 import { at, piece, Spot } from './house';
@@ -68,7 +68,7 @@ function shell(root: THREE.Group, W: number, D: number, floorMat: THREE.Material
   }
 }
 
-// ---------------------------------------------------------------- Sabag test station
+// ---------------------------------------------------------------- electronics test station
 export function buildWork(kit: Kit, label: string): Place {
   const root = new THREE.Group();
   const W = 9, D = 5.5;
@@ -89,7 +89,7 @@ export function buildWork(kit: Kit, label: string): Place {
     const g = sign.ctx;
     g.fillStyle = '#1f3c88'; g.beginPath(); g.roundRect(0, 0, 1024, 256, 40); g.fill();
     g.fillStyle = '#ffffff'; g.font = FONT(110); g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(label || 'Sabag Electronics', 512, 120);
+    g.fillText(label || 'Electronics Lab', 512, 120);
     g.font = FONT(46, 700); g.fillStyle = '#9fc2ff'; g.fillText('HARNESS TEST UNIT', 512, 205);
     sign.update();
   }

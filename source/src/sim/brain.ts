@@ -29,7 +29,7 @@ export function brainSnapshot(d: Data, now: number) {
   const age = ageOf(d.settings.birth, now);
   return {
     app: 'Clock In', v: 1, syncedAt: t.toISOString(), currency: 'ILS',
-    person: { name: d.settings.name || null, age: age?.age ?? null, birth: d.settings.birth || null, degreeEndYear: d.settings.degreeEnd || null, language: d.settings.lang },
+    person: { name: d.settings.name || null, age: age?.age ?? null, degreeEndYear: d.settings.degreeEnd || null, language: d.settings.lang },
     jobs: d.jobs.map(j => ({ name: j.name, hourly: j.rate, onPayslip: j.payslip !== false })),
     workMonths: months.reverse(),
     budget: { netIncomeBase: r0(o.income.net), incomeIsPartialMonth: o.income.partial, spendPerMonth: r0(o.spend), debtRepayPerMonth: r0(o.repay), leftPerMonth: r0(o.left), savingRate: Math.round(o.rate * 100) / 100 },

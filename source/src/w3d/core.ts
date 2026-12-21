@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // Shared building blocks for the 3D world: cached materials, rounded shapes and canvas textures.
 // World units: metres. y is up; the back wall sits at z = 0 and the open, cut side faces +z.
@@ -100,6 +101,65 @@ export function drawnTex(w: number, h: number, draw: (c: CanvasRenderingContext2
 export const FONT = (px: number, w = 900) => `${w} ${px}px Rubik_900Black, Rubik, system-ui, sans-serif`;
 export function rr(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+
+// No shadow from this part (too small to show one at phone size). The flag survives the house's final shadow pass.
+export function noShadow<T extends THREE.Object3D>(o: T): T {
+  o.traverse((c) => { if ((c as THREE.Mesh).isMesh) { c.castShadow = false; c.userData.noCast = true; } });
+  return o;
+}
+
+// Every mesh is a draw call, and a second one in the shadow map. Furniture built from many small primitives is
+// therefore baked: the static meshes under `into` get their transforms (relative to `into`) baked into their
+// geometry, and those sharing a material and shadow flags become one mesh each, added to `into`. `keep`: parts that
+// move, deform or are referenced on their own; they and everything under them stay as they are. Looks identical.
+export function mergeStatic(into: THREE.Object3D, keep: THREE.Object3D[] = []): THREE.Mesh[] {
+  const skip = new Set(keep);
+  into.updateMatrixWorld(true);
+  const inv = into.matrixWorld.clone().invert();
+  type Batch = { list: THREE.Mesh[]; mat: THREE.Material; cast: boolean; recv: boolean; noCast: boolean; id?: string };
+  const sets = new Map<string, Batch>();
+  const walk = (o: THREE.Object3D) => {
+    for (const c of o.children) {
+      if (skip.has(c) || !c.visible) continue;
+      const m = c as THREE.Mesh;
+      if (m.isMesh && !(m as THREE.SkinnedMesh).isSkinnedMesh && !(m as THREE.InstancedMesh).isInstancedMesh && !Array.isArray(m.material) && !c.children.length && !m.morphTargetInfluences) {
+        const mt = m.material as THREE.Material, id = m.userData.id as string | undefined;
+        const key = `${mt.uuid}|${m.castShadow}|${m.receiveShadow}|${!!m.userData.noCast}|${id ?? ''}|${m.renderOrder}`;
+        let s = sets.get(key);
+        if (!s) { s = { list: [], mat: mt, cast: m.castShadow, recv: m.receiveShadow, noCast: !!m.userData.noCast, id }; sets.set(key, s); }
+        s.list.push(m);
+      } else walk(c);
+    }
+  };
+  walk(into);
+  const out: THREE.Mesh[] = [];
+  const rel = new THREE.Matrix4();
+  for (const s of sets.values()) {
+    if (s.list.length < 2) continue;
+    let gs = s.list.map((m) => { const g = m.geometry.clone(); g.applyMatrix4(rel.multiplyMatrices(inv, m.matrixWorld)); return g; });
+    // the same attributes everywhere (position, normal, uv), all indexed or none
+    const names = Object.keys(gs[0].attributes).filter((n) => gs.every((g) => g.getAttribute(n)));
+    for (const g of gs) for (const n of Object.keys(g.attributes)) if (!names.includes(n)) g.deleteAttribute(n);
+    if (gs.some((g) => !g.index) && gs.some((g) => g.index)) gs = gs.map((g) => (g.index ? g.toNonIndexed() : g));
+    for (const g of gs) { g.morphAttributes = {}; g.clearGroups(); }
+    const merged = mergeGeometries(gs, false);
+    gs.forEach((g) => g.dispose());
+    if (!merged) continue; // incompatible: leave these parts as they were
+    const mesh = new THREE.Mesh(merged, s.mat);
+    mesh.castShadow = s.cast; mesh.receiveShadow = s.recv;
+    if (s.noCast) mesh.userData.noCast = true;
+    if (s.id) mesh.userData.id = s.id;
+    for (const m of s.list) {
+      const p = m.parent!;
+      p.remove(m);
+      // a plain group left empty by the merge (a curtain, a set of legs) goes too
+      if (p !== into && (p as THREE.Group).isGroup && !p.children.length && !skip.has(p) && !Object.keys(p.userData).length) p.parent?.remove(p);
+    }
+    into.add(mesh);
+    out.push(mesh);
+  }
+  return out;
 }
 
 // Marks a whole object as one tappable thing.

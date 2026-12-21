@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { Kit, KK } from './kit';
 import { woodFloor, plaster, concrete, oilStain, panelling, windowView, blob } from './tex';
-import { rbox, box, cyl, sph, mat, panel, CanvasTex, texMat, FONT } from './core';
+import { rbox, box, cyl, sph, mat, panel, CanvasTex, texMat, FONT, mergeStatic, noShadow } from './core';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 export const AW = 11.5; // apartment width
@@ -97,6 +97,7 @@ function buildBed(cx: number) {
   }
   g.position.x = cx;
   g.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  mergeStatic(g, pillows); // frame, headboard and legs: one oak mesh; the channels: one; the pillows stay (they dent)
   return { g, info: { x0: cx - W / 2, x1: cx + W / 2, z0: Z0, z1: Z0 + L, top: TOP, pillows } as BedInfo };
 }
 
@@ -109,14 +110,16 @@ function buildRange() {
   const glass = mat('#2c2a3a', { rough: 0.1, metal: 0.3, opacity: 0.85 });
   g.add(rbox(0.76, 0.86, 0.6, steel, 0.02));
   g.add(rbox(0.76, 0.04, 0.6, dark, 0.01, { y: 0.87 }));
-  g.add(rbox(0.58, 0.38, 0.02, glass, 0.03, { y: 0.24, z: 0.3 }));
+  const ovenWin = rbox(0.58, 0.38, 0.02, glass, 0.03, { y: 0.24, z: 0.3 }); g.add(ovenWin);
   g.add(rbox(0.52, 0.03, 0.03, steel, 0.012, { y: 0.66, z: 0.33 })); // oven handle
   g.add(rbox(0.76, 0.1, 0.03, dark, 0.01, { y: 0.74, z: 0.3 })); // control strip
   for (let i = 0; i < 4; i++) g.add(cyl(0.02, 0.02, 0.025, steel, { x: -0.255 + i * 0.17, y: 0.79, z: 0.32, rx: Math.PI / 2 }, 14));
   const ringM = mat('#55525e', { rough: 0.4, metal: 0.5 });
   let burner: THREE.Mesh | null = null;
+  const ringG = new THREE.TorusGeometry(0.075, 0.006, 6, 32);
+  const rings: THREE.Mesh[] = [];
   for (const [x, z] of [[-0.18, 0.12], [0.18, 0.12], [-0.18, -0.14], [0.18, -0.14]]) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.006, 6, 32), ringM);
+    const ring = new THREE.Mesh(ringG, ringM); rings.push(ring);
     ring.rotation.x = Math.PI / 2; ring.position.set(x, 0.912, z); g.add(ring);
     if (!burner) {
       // the front-left ring glows while he cooks
@@ -139,6 +142,13 @@ function buildRange() {
   pan.position.set(-0.18, 0.915, 0.12);
   g.add(pan);
   g.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  // flat or tiny parts whose shadow can't be seen: the rings and the burner lie on the glass, the rim is inside the
+  // pan's own shadow, the oven window sits flush on the door
+  for (const o of [...rings, burner!, rim, ovenWin]) noShadow(o);
+  // the pan moves while he cooks: bake its body and bottom together, keep the handle (grip) and the food on their own
+  mergeStatic(pan, [handle, food]);
+  // the static range: one steel mesh (body, oven handle, knobs), one dark (cooktop, control strip), one for the rings
+  mergeStatic(g, [pan, burner!]);
   return { g, stove: { pan, food, burner: burner!, handle: grip } as Stove };
 }
 
@@ -163,6 +173,7 @@ function officeChair() {
   g.add(rbox(0.05, 0.035, 0.22, metal, 0.01, { y: 0.375, z: -0.2 }));
   g.add(rbox(0.05, 0.36, 0.03, metal, 0.01, { y: 0.39, z: -0.305 }));
   g.add(rbox(0.46, 0.46, 0.07, fab2, 0.03, { y: 0.6, z: -0.285 }));
+  mergeStatic(g); // it rolls as a whole: 18 parts become one mesh per material (metal, chrome, seat, back)
   return g;
 }
 
@@ -304,6 +315,7 @@ export function buildHouse(kit: Kit): House {
       }
       g.add(cyl(0.018, 0.018, w + 0.8, mat('#3d3a4a', { rough: 0.4, metal: 0.6 }), { x: (w + 0.8) / 2, y: hh + 0.12, z: 0.13, rz: Math.PI / 2 }, 8));
     }
+    mergeStatic(g); // the frame bars and the sill: one mesh; the curtain folds: one
     root.add(g);
   };
   addWindow(winBed, '#f0a98c');
@@ -336,9 +348,11 @@ export function buildHouse(kit: Kit): House {
   wardrobe.add(rbox(0.62, 2.0, 1.3, wm, 0.03));
   for (const s of [-1, 1]) {
     wardrobe.add(rbox(0.03, 1.8, 0.6, wd, 0.012, { x: 0.32, y: 0.12, z: s * 0.31 }));
-    wardrobe.add(cyl(0.012, 0.012, 0.22, mat('#3d3a4a', { metal: 0.8, rough: 0.3 }), { x: 0.35, y: 1.05, z: s * 0.06 }, 8));
+    // no shadow from the pulls: they face away from the sun, and theirs would fall inside the wardrobe's own
+    wardrobe.add(noShadow(cyl(0.012, 0.012, 0.22, mat('#3d3a4a', { metal: 0.8, rough: 0.3 }), { x: 0.35, y: 1.05, z: s * 0.06 }, 8)));
   }
   wardrobe.add(rbox(0.66, 0.06, 1.34, wm, 0.02, { y: 2.0 }));
+  mergeStatic(wardrobe);
   wardrobe.userData.id = 'wardrobe';
   at(root, wardrobe, 0.33, 0, 4.25);
   blocks.push({ x0: 0, x1: 0.66, z0: 3.55, z1: 4.95 });
@@ -363,7 +377,10 @@ export function buildHouse(kit: Kit): House {
   const couch = at(root, piece(kit, 'couch', KK * 0.92), 5.4, LIFT, 4.25, 180);
   couch.userData.id = 'couch';
   const legM = mat('#5b3a29', { rough: 0.42 });
-  for (const sx of [-0.82, 0.82]) for (const sz of [-0.38, 0.38]) root.add(cyl(0.03, 0.017, LIFT, legM, { x: 5.4 + sx, z: 4.25 + sz }, 10));
+  const couchLegs = new THREE.Group();
+  for (const sx of [-0.82, 0.82]) for (const sz of [-0.38, 0.38]) couchLegs.add(cyl(0.03, 0.017, LIFT, legM, { x: 5.4 + sx, z: 4.25 + sz }, 10));
+  mergeStatic(couchLegs); // the four legs: one mesh
+  root.add(couchLegs);
   blocks.push({ x0: 4.4, x1: 6.4, z0: 3.75, z1: 4.8 });
   spots.couch = { x: 5.4, y: 0.313 + LIFT, z: 4.25, face: 180, pose: 'sit' };
   at(root, piece(kit, 'tablelow', KK * 0.55), 5.4, 0, 2.3, 0);
@@ -389,6 +406,7 @@ export function buildHouse(kit: Kit): House {
     desk.add(rbox(0.05, 0.73, 0.05, deskLeg, 0.01, { x: sx, z: 0.27 }));
   }
   desk.add(rbox(0.42, 0.5, 0.6, mat('#d5c1a4', { rough: 0.55 }), 0.012, { x: 0.43, y: 0.2 }));
+  mergeStatic(desk); // the four legs: one mesh
   desk.userData.id = 'desk';
   at(root, desk, 7.9, 0, 0.38);
   blocks.push({ x0: 7.2, x1: 8.6, z0: 0, z1: 0.75 });
@@ -398,6 +416,7 @@ export function buildHouse(kit: Kit): House {
   mon.add(panel(0.7, 0.41, texMat(monitor, { emissive: true, rough: 0.25 }), { y: 0.465, z: 0.017 }));
   mon.add(cyl(0.02, 0.02, 0.24, mat('#2a2833'), { y: 0.0 }, 8));
   mon.add(rbox(0.22, 0.02, 0.14, mat('#2a2833'), 0.008));
+  mergeStatic(mon); // stand and foot: one mesh
   at(root, mon, 7.9, 0.775, 0.2);
   // keyboard and mouse close to the front edge, where his hands reach them sitting at the desk
   root.add(rbox(0.46, 0.02, 0.15, mat('#efedf5', { rough: 0.5 }), 0.008, { x: 7.9, y: 0.775, z: 0.6 }));
@@ -506,6 +525,7 @@ export function buildHouse(kit: Kit): House {
   bench.add(rbox(2.0, 0.08, 0.7, mat('#b88758', { rough: 0.6 }), 0.015, { y: 0.86 }));
   for (const sx of [-0.92, 0.92]) for (const sz of [-0.28, 0.28]) bench.add(box(0.06, 0.86, 0.06, mat('#4a4a58', { rough: 0.5, metal: 0.5 }), { x: sx, z: sz }));
   bench.add(rbox(1.9, 0.04, 0.62, mat('#9a7048', { rough: 0.7 }), 0.01, { y: 0.25 }));
+  mergeStatic(bench);
   at(root, bench, GX + 1.7, 0, 0.4);
   blocks.push({ x0: GX + 0.7, x1: GX + 2.7, z0: 0, z1: 0.8 });
   at(root, piece(kit, 'generator', 0.5), GX + 1.15, 0.94, 0.42, 0);
@@ -515,6 +535,7 @@ export function buildHouse(kit: Kit): House {
   const sm = mat('#5d5f73', { rough: 0.5, metal: 0.4 });
   for (const sx of [-0.7, 0.7]) for (const sz of [-0.22, 0.22]) shelf.add(box(0.04, 2.0, 0.04, sm, { x: sx, z: sz }));
   for (const y of [0.15, 0.75, 1.35, 1.95]) shelf.add(box(1.48, 0.03, 0.5, mat('#c2c5d2', { rough: 0.6 }), { y }));
+  mergeStatic(shelf); // posts and boards (the boxes on it are kit pieces and stay as they are)
   ([[-0.4, 0.18, 2.4], [0.3, 0.18, 2.8], [-0.35, 0.78, 2.2], [0.35, 0.78, 2.4], [0, 1.38, 2.6], [0.45, 1.38, 2.0]] as const)
     .forEach(([x, y, s], i) => at(shelf, piece(kit, 'box', s), x, y, 0.02, i * 7 - 10));
   at(root, shelf, TW - 0.95, 0, 0.3);
@@ -543,7 +564,7 @@ export function buildHouse(kit: Kit): House {
 
   root.traverse((o) => {
     const m = o as THREE.Mesh;
-    if (m.isMesh && m.material !== blobM && !(m.material as THREE.Material).transparent) { m.castShadow = true; m.receiveShadow = true; }
+    if (m.isMesh && m.material !== blobM && !(m.material as THREE.Material).transparent) { m.castShadow = !m.userData.noCast; m.receiveShadow = true; }
   });
 
   const paintCar = (hex: string) => {

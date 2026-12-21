@@ -549,6 +549,8 @@ export class Human {
     a.clampWhenFinished = once;
     a.enabled = true;
     a.play();
+    // a clip left playing by an interrupted mix() (e.g. getting out of bed cut short) must not keep blending in
+    this.actions.forEach((x) => { if (x !== a && x !== this.current && x.isRunning() && x.getEffectiveWeight() > 0) { if (fade > 0) x.fadeOut(fade); else x.stop(); } });
     if (this.current && fade > 0) this.current.crossFadeTo(a, fade, false);
     else if (this.current) this.current.stop();
     this.current = a;
@@ -755,17 +757,29 @@ export class Human {
   private rest = new Map<string, THREE.Quaternion>();
   private legRest = new Map<string, THREE.Quaternion>();
   private pelvisRest = new THREE.Vector3();
+  // what the clips left on each bone before the procedural layers (breathing, pillow, look, IK) were added.
+  // The mixer skips writing a bone whose value did not change, so for a clip that holds still (Lie_Back) the
+  // layers would pile up frame after frame (the head spun round in bed). Restoring this first makes every
+  // layer an offset on the clip, never a running sum.
+  private post = new Map<THREE.Object3D, THREE.Quaternion>();
+  private upright = 1;
   update(dt: number) {
+    this.post.forEach((q, b) => b.quaternion.copy(q));
     this.mixer.update(dt);
-    const calm = this.current?.getClip().name === 'Idle_Calm' && this.current.getEffectiveWeight() > 0.99;
-    if (this.lying || calm) {
+    if (!this.post.size) this.bones.forEach((b) => this.post.set(b, new THREE.Quaternion()));
+    this.post.forEach((q, b) => q.copy(b.quaternion));
+    // straight, relaxed legs while standing calm or lying, blended in with the clip's own weight (a hard switch
+    // at the end of a crossfade made the knees pop by ~40° in one frame)
+    const cw = this.current?.getClip().name === 'Idle_Calm' ? this.current.getEffectiveWeight() : 0;
+    const legK = this.lying ? 1 : cw;
+    if (legK > 0.001) {
       if (!this.legRest.size) this.src.bodies[this.look.body].traverse((o) => {
         if (/^(thigh|calf|foot|ball)_[lr]$/.test(o.name)) this.legRest.set(o.name, o.quaternion.clone());
         if (o.name === 'pelvis') this.pelvisRest.copy(o.position);
       });
-      this.legRest.forEach((q, n) => { const b = this.bones.get(n); if (b) b.quaternion.copy(q); });
+      this.legRest.forEach((q, n) => { const b = this.bones.get(n); if (b) b.quaternion.slerp(q, legK); });
       const p = this.bones.get('pelvis');
-      if (p && calm) p.position.copy(this.pelvisRest);
+      if (p && !this.lying) p.position.lerp(this.pelvisRest, cw);
     }
     if (this.relax > 0) {
       if (!this.rest.size) this.src.bodies[this.look.body].traverse((o) => { if (/^(index|middle|ring|pinky|thumb)_0[123]_[lr]$/.test(o.name)) this.rest.set(o.name, o.quaternion.clone()); });
@@ -775,17 +789,21 @@ export class Human {
       for (const c of this.hand.curl) { const b = this.bones.get(c.bone); if (b) b.quaternion.multiply(this.tmp.q.setFromAxisAngle(c.axis, c.angle * this.grip)); }
     }
     this.life += dt;
-    if (this.lying) {
+    // in bed: head on the pillow, face turned a little, slow breathing. Driven by the eased pillow/asleep values
+    // (not by the lying flag) so the head comes off the pillow smoothly when he gets up.
+    if (this.lying || this.pillow > 0.001 || this.asleep > 0.001) {
       const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
       const neck = this.bones.get('neck_01'), head = this.bones.get('Head'), chest = this.bones.get('spine_03'), belly = this.bones.get('spine_01');
       if (neck) neck.rotateOnAxis(X, this.pillow * 0.55);
       if (head) { head.rotateOnAxis(X, this.pillow * 0.45); head.rotateOnAxis(Y, 0.22 * this.asleep); }
-      const b = Math.sin(this.life * 1.45);
+      const b = Math.sin(this.life * 1.45) * (this.lying ? 1 : 0);
       if (chest) chest.rotateOnAxis(X, b * 0.014);
       if (belly) belly.rotateOnAxis(X, -b * 0.008);
     }
-    if (this.calm > 0 && !this.lying) {
-      const T = Human.tune, k = this.calm, t = this.life;
+    // the standing look-around and chin fade out as he lies down (no jump of the head when lying starts)
+    this.upright += ((this.lying ? 0 : 1) - this.upright) * (1 - Math.exp(-dt * 4));
+    if (this.calm > 0 && this.upright > 0.001) {
+      const T = Human.tune, k = this.calm * this.upright, t = this.life;
       const head = this.bones.get('Head'), neck = this.bones.get('neck_01'), chest = this.bones.get('spine_03');
       const ax = (a: string) => (a === 'x' ? new THREE.Vector3(1, 0, 0) : a === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1));
       if (chest) chest.rotateOnAxis(ax(T.breathAxis), Math.sin(t * 1.25) * T.breath * k);

@@ -22,7 +22,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d10';
+const BUILD = '3d11';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
@@ -355,7 +355,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   function enter(sc: SceneId, w = world.current) {
     if (!w) return;
     const p = placeOf(sc);
-    const label = p === 'work' ? (live?.scene === 'work' ? live.job.name : workJob?.name) ?? 'Sabag Electronics' : p === 'bar' ? (barJob?.name ?? tx('The Bar', 'הבר')) : '';
+    const label = p === 'work' ? (live?.scene === 'work' ? live.job.name : workJob?.name) ?? tx('Work', 'עבודה') : p === 'bar' ? (barJob?.name ?? tx('The Bar', 'הבר')) : '';
     if (w.placeId !== p) w.setPlace(p, label, presentIn(sc));
     w.present = presentIn(sc);
     w.focus(sc === 'garage' && !presentIn('home') ? 16 : null);

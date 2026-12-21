@@ -117,5 +117,21 @@ tail = '''</script>
 </body>
 </html>
 '''
-open(sys.argv[1], 'w', encoding='utf-8').write(head + js + '\n' + tail)
+# Security: a strict Content-Security-Policy. Scripts run only from this site or when they are exactly the inline
+# scripts built here (by hash); the page may talk only to itself and the two exchange-rate services, so even
+# injected code could not send the data anywhere else. No plugins, no base-tag tricks, no form posts.
+import hashlib
+html = head + js + '\n' + tail
+def h(t): return "'sha256-" + base64.b64encode(hashlib.sha256(t.encode('utf-8')).digest()).decode() + "'"
+hashes = [h(m) for m in re.findall(r'<script>(.*?)</script>', html, re.S)]
+app = html.split('<script id="app-js" type="text/plain">', 1)[1].split('</script>', 1)[0]
+hashes.append(h(app))
+csp = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval' " + ' '.join(hashes) + "; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; "
+       "connect-src 'self' blob: data: https://api.frankfurter.dev https://open.er-api.com; worker-src 'self' blob:; "
+       "manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'")
+meta = '<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<meta name="referrer" content="no-referrer">\n'
+html = html.replace('<meta charset="utf-8">\n', '<meta charset="utf-8">\n' + meta, 1)
+assert 'Content-Security-Policy' in html
+open(sys.argv[1], 'w', encoding='utf-8').write(html)
 print(os.path.getsize(sys.argv[1]) / 1e6, 'MB')

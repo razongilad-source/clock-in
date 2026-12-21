@@ -1,9 +1,11 @@
 // Mitzi, the house cat: an orange tabby built from smooth shapes (so she belongs with the rounded furniture),
 // animated by hand: a real four-beat gait, sitting, curling up to sleep, jumping onto the bed, the sofa and the
 // desk. She keeps him company: curls up at his feet when he sleeps, on the sofa beside him, begs in the kitchen,
-// sits on the desk while he types, and otherwise follows him or wanders. ~25 small meshes, cheap for the iPhone.
+// sits on the desk while he types, and otherwise follows him or wanders. Cheap for the iPhone: the head's pieces are
+// baked into one mesh per material, so she is 21 meshes (18 of them cast a shadow).
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeStatic } from './core';
 
 type V2 = { x: number; y: number };
 export type CatWorld = {
@@ -81,6 +83,7 @@ export class Cat {
     nose.position.set(0, -0.006, 0.08);
     this.head.add(nose);
     const whiskers: THREE.BufferGeometry[] = [];
+    const inners: THREE.Mesh[] = [];
     for (const s of [-1, 1]) {
       const e = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 8), eye);
       e.position.set(s * 0.028, 0.012, 0.055);
@@ -93,7 +96,7 @@ export class Cat {
       this.head.add(ear);
       const inner = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.035, 4), pink);
       inner.position.set(s * 0.037, 0.051, 0.002); inner.rotation.set(-0.15, Math.PI / 4, s * -0.32);
-      this.head.add(inner);
+      this.head.add(inner); inners.push(inner);
       for (const k of [-1, 1]) {
         const wg = new THREE.CylinderGeometry(0.0009, 0.0009, 0.06, 3);
         wg.rotateZ(Math.PI / 2 + s * k * 0.15); wg.translate(s * 0.05, -0.02 + k * 0.006, 0.065);
@@ -139,6 +142,12 @@ export class Cat {
       }
       o.userData.id = 'cat';
     });
+    // the head turns as one part: bake skull+ears, muzzle+whiskers, nose+inner ears, eyes and pupils into one mesh
+    // each (5 draws instead of 11). The whiskers join the muzzle's shadow (too thin to show in it); the inner ears sit
+    // inside the ears' own shadow, so the pink mesh casts none.
+    wm.castShadow = true;
+    for (const m of inners) m.castShadow = false;
+    mergeStatic(this.head);
     this.root.position.set(4.0, 0, 3.0);
   }
 

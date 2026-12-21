@@ -847,7 +847,7 @@ export class World3D {
     this.applyTime();
   }
 
-  // at Sabag: test at the bench, sometimes kneel at the floor jig
+  // at the lab: test at the bench, sometimes kneel at the floor jig
   private startShiftWork(bench: boolean) {
     const sp = this.places.work!.spots[bench ? 'bench' : 'kneel'];
     const r = this.avatar.root;
@@ -1173,15 +1173,17 @@ export class World3D {
     const k = 1 - Math.exp(-dt * 3);
     const lying = a.lying && this.activity === 'sleep';
     a.pillow += ((lying ? 0.62 : 0) - a.pillow) * k;
-    a.asleep += ((lying ? 1 : 0) - a.asleep) * (1 - Math.exp(-dt * 0.6));
+    a.asleep += ((lying ? 1 : 0) - a.asleep) * (1 - Math.exp(-dt * (lying ? 0.6 : 3)));
+    const ease = 1 - Math.exp(-dt * 7); // hands glide between targets (keyboard to mouse, belly to sheet), never jump
     for (const side of ['l', 'r'] as const) {
       const A = a.arms[side];
       if (lying) {
         const p = a.bones.get('pelvis');
         if (p) {
           const P = p.getWorldPosition(new THREE.Vector3());
-          if (side === 'r') { A.at.set(P.x - 0.07, P.y + 0.15, P.z - 0.1); A.pole.set(-1, -0.6, 0.2); A.lay = -0.12; }
-          else { A.at.set(P.x + 0.3, this.house.bed.top + 0.03, P.z); A.pole.set(1, 0.15, -0.4); A.lay = -0.05; }
+          if (side === 'r') { this.want.set(P.x - 0.07, P.y + 0.15, P.z - 0.1); A.pole.set(-1, -0.6, 0.2); A.lay = -0.12; }
+          else { this.want.set(P.x + 0.3, this.house.bed.top + 0.03, P.z); A.pole.set(1, 0.15, -0.4); A.lay = -0.05; }
+          A.at.lerp(this.want, A.w < 0.05 ? 1 : ease);
           A.keep = 'arm'; A.handQ = null;
         }
       }
@@ -1192,8 +1194,9 @@ export class World3D {
         const K = this.house.spots.keys, M = this.house.spots.mouse, t = this.t;
         const sgn = side === 'r' ? 1 : -1, mouse = side === 'r' && Math.sin(t * 0.45) > 0.55;
         const tap = (ph: number) => 0.011 * Math.pow(Math.max(0, Math.sin(t * 15 + ph)), 3);
-        if (mouse) A.at.set(M.x, M.y! + 0.03, M.z + 0.085);
-        else A.at.set(K.x + sgn * (0.1 + 0.02 * Math.sin(t * 0.8 + sgn)), K.y! + 0.03 + tap(sgn * 1.3), K.z + 0.1);
+        if (mouse) this.want.set(M.x, M.y! + 0.03, M.z + 0.085);
+        else this.want.set(K.x + sgn * (0.1 + 0.02 * Math.sin(t * 0.8 + sgn)), K.y! + 0.03 + tap(sgn * 1.3), K.z + 0.1);
+        A.at.lerp(this.want, A.w < 0.05 ? 1 : ease);
         A.pole.set(sgn * 0.7, -1, 0.5); A.lay = -0.18; A.keep = 'arm'; A.handQ = null;
         want = 1;
       } else if (!lying && mode === 'cook') {
@@ -1206,7 +1209,8 @@ export class World3D {
       } else if (!lying && mode === 'eat') {
         // eating at the table: the left forearm rests on the table, the right holds the burger between bites
         const Pl = this.house.spots.plate, sgn = side === 'r' ? 1 : -1;
-        A.at.set(Pl.x + sgn * 0.17, Pl.y! + 0.02 + (side === 'r' ? 0.05 : 0), Pl.z + 0.36);
+        this.want.set(Pl.x + sgn * 0.17, Pl.y! + 0.02 + (side === 'r' ? 0.05 : 0), Pl.z + 0.36);
+        A.at.lerp(this.want, A.w < 0.05 ? 1 : ease);
         A.pole.set(sgn * 0.7, -1, 0.5); A.lay = side === 'r' ? null : -0.05; A.keep = 'arm'; A.handQ = null;
         want = side === 'r' ? 1 - a.reach : 1;
       }
@@ -1225,6 +1229,7 @@ export class World3D {
     }
   }
   private armMode: 'none' | 'type' | 'eat' | 'cook' = 'none';
+  private want = new THREE.Vector3();
   private wasAsleep = false;
   petCat() { this.cat.pet(); }
   private cookT = -1;
