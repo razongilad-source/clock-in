@@ -517,7 +517,7 @@ export class World3D {
       couch: { x: 4.9, z: 3.97, y: 0.49, fromX: 4.9, fromZ: 3.4, face: 90, pose: 'curl', soft: true },
       desk: { x: 7.6, z: 0.4, y: 0.775, fromX: 7.45, fromZ: 1.02, face: 90, pose: 'loaf' },
     });
-    this.house.root.add(this.cat.root);
+    this.cat.root.visible = false; // Mitzi is out of the world (owner's call): not in the scene, never updated
     this.screens = this.places.home.screens;
     this.carBase.copy(this.house.car.position);
     // headlights for the running car
@@ -1247,7 +1247,7 @@ export class World3D {
     }
     this.quilt.update(dt);
     // Mitzi
-    if (this.placeId === 'home') {
+    if (this.placeId === 'home' && this.cat.root.visible) {
       const nav = this.nav;
       this.cat.update(dt, {
         t: this.t, avatar: r.position, activity: this.present && r.visible ? this.activity : 'sit', lying: a.lying,
