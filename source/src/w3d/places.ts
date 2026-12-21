@@ -1,7 +1,8 @@
 // The two workplaces: an electronics test station, and the Friday-night bar.
 import * as THREE from 'three';
 import { Kit, KK } from './kit';
-import { at, piece, Spot } from './house';
+import { at, piece, Spot, buildStool } from './house';
+const barStool = () => buildStool(0.76, true);
 import { woodFloor, plaster, concrete, windowView } from './tex';
 import { rbox, box, cyl, mat, panel, CanvasTex, texMat, FONT } from './core';
 
@@ -284,7 +285,7 @@ export function buildBar(kit: Kit, label: string): Place {
   for (let i = 0; i < 6; i++) root.add(cyl(0.012, 0.012, 0.002, mat('#ffc933', { metal: 0.9, rough: 0.3 }), { x: 6.38 + (i % 3) * 0.02, y: 1.09 + i * 0.012, z: 1.6 }, 10));
   // stools and a couple of tables
   for (let i = 0; i < 6; i++) {
-    const s = at(root, piece(kit, 'stool', KK * 0.9), 2.25 + i * 0.9, 0, 2.55, 0);
+    const s = at(root, barStool(), 2.25 + i * 0.9, 0, 2.55, 0); // seat at 0.76 m for the 1.08 m bar, with a footrest
     s.userData.id = 'stool';
     blocks.push({ x0: 2.0 + i * 0.9, x1: 2.5 + i * 0.9, z0: 2.3, z1: 2.8 });
   }

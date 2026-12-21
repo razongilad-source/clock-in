@@ -29,6 +29,7 @@ export type House = {
   setUnlocked: (ids: Set<string>) => void;
   wallscreen: CanvasTex;
   bed: BedInfo;
+  glows: Glow[]; // the visible light of each lamp (halo + pool)
   door: THREE.Object3D; // the leaf between the apartment and the garage (swings into the apartment)
   setRoll: (open: number) => void; // the garage roll-up door, 0 closed .. 1 fully up
   stove: Stove;
@@ -152,6 +153,195 @@ function buildRange() {
   return { g, stove: { pan, food, burner: burner!, handle: grip } as Stove };
 }
 
+// ---- light you can see: a soft halo around a lit shade and a warm pool on the surface below it ----
+let glowTex: THREE.Texture | null = null;
+function glowTexture() {
+  if (glowTex) return glowTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  if (g) {
+    const r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    r.addColorStop(0, 'rgba(255,214,150,1)'); r.addColorStop(0.45, 'rgba(255,190,120,0.45)'); r.addColorStop(1, 'rgba(255,170,100,0)');
+    g.fillStyle = r; g.fillRect(0, 0, 64, 64);
+  }
+  glowTex = new THREE.CanvasTexture(c);
+  glowTex.colorSpace = THREE.SRGBColorSpace;
+  return glowTex;
+}
+export type Glow = { light: THREE.PointLight; halo: THREE.Sprite; pool: THREE.Mesh; max: number; shade?: THREE.MeshStandardMaterial };
+// the kit lamps are one mesh each: split off the triangles above `frac` of the height (the shade) into their own
+// mesh with a cloned material, so the shade can glow while the stand stays matte (+1 draw call per lamp)
+function splitShade(lamp: THREE.Object3D, frac: number): THREE.MeshStandardMaterial | undefined {
+  let mesh: THREE.Mesh | undefined;
+  lamp.traverse((o) => { if (!mesh && (o as THREE.Mesh).isMesh) mesh = o as THREE.Mesh; });
+  if (!mesh) return undefined;
+  lamp.updateWorldMatrix(true, true);
+  const g = mesh.geometry, pos = g.getAttribute('position');
+  const idx = g.index ? Array.from(g.index.array) : Array.from({ length: pos.count }, (_, i) => i);
+  const v = new THREE.Vector3(), ys = new Float32Array(pos.count);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld); ys[i] = v.y; lo = Math.min(lo, v.y); hi = Math.max(hi, v.y); }
+  const cut = lo + (hi - lo) * frac, keep: number[] = [], top: number[] = [];
+  for (let t = 0; t < idx.length; t += 3) {
+    const cy = (ys[idx[t]] + ys[idx[t + 1]] + ys[idx[t + 2]]) / 3;
+    (cy > cut ? top : keep).push(idx[t], idx[t + 1], idx[t + 2]);
+  }
+  if (!top.length || !keep.length) return undefined;
+  const shadeGeo = new THREE.BufferGeometry();
+  for (const k of Object.keys(g.attributes)) shadeGeo.setAttribute(k, g.getAttribute(k));
+  shadeGeo.setIndex(top);
+  const base = new THREE.BufferGeometry();
+  for (const k of Object.keys(g.attributes)) base.setAttribute(k, g.getAttribute(k));
+  base.setIndex(keep);
+  mesh.geometry = base;
+  const sm = (mesh.material as THREE.MeshStandardMaterial).clone();
+  sm.emissive = new THREE.Color('#ffc477');
+  sm.emissiveMap = sm.map;
+  sm.emissiveIntensity = 0;
+  const shade = new THREE.Mesh(shadeGeo, sm);
+  shade.castShadow = false; shade.receiveShadow = mesh.receiveShadow;
+  mesh.add(shade);
+  return sm;
+}
+function addGlow(root: THREE.Object3D, light: THREE.PointLight, halo: [number, number, number, number], pool: [number, number, number, number], max = 2.2): Glow {
+  const hm = new THREE.SpriteMaterial({ map: glowTexture(), color: '#ffd8a0', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
+  const h = new THREE.Sprite(hm);
+  h.position.set(halo[0], halo[1], halo[2]); h.scale.setScalar(halo[3]);
+  const pm = new THREE.MeshBasicMaterial({ map: glowTexture(), color: '#ffc98a', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2 });
+  const p = new THREE.Mesh(new THREE.PlaneGeometry(pool[3], pool[3]), pm);
+  p.rotation.x = -Math.PI / 2; p.position.set(pool[0], pool[1], pool[2]);
+  h.visible = p.visible = false;
+  h.raycast = p.raycast = () => {}; // light is not a thing: taps and contact rays pass through it
+  root.add(h, p);
+  return { light, halo: h, pool: p, max };
+}
+
+// ---- pictures for the frames: small paintings drawn in code, in the app palette, no text ----
+// drawn at the frame's own proportions (longest side 240 px) so nothing is stretched; k scales the fixed sizes
+function painting(kind: 'sunset' | 'cat' | 'skyline' | 'abstract', aspect: number) {
+  const a = THREE.MathUtils.clamp(aspect, 0.4, 2.5);
+  const W = Math.round(a >= 1 ? 240 : 240 * a), H = Math.round(a >= 1 ? 240 / a : 240), k = Math.min(W, H) / 192;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  if (g) {
+    if (kind === 'sunset') {
+      const sky = g.createLinearGradient(0, 0, 0, H * 0.62); sky.addColorStop(0, '#7b5cc9'); sky.addColorStop(0.55, '#ff7ac6'); sky.addColorStop(1, '#ffc933');
+      g.fillStyle = sky; g.fillRect(0, 0, W, H * 0.62);
+      g.fillStyle = '#ffe08a'; g.beginPath(); g.arc(W / 2, H * 0.6, 34 * k, Math.PI, 0); g.fill();
+      g.fillStyle = '#2b6fae'; g.fillRect(0, H * 0.62, W, H * 0.38);
+      g.fillStyle = 'rgba(255,214,120,0.75)'; for (let i = 0; i < 6; i++) g.fillRect(W / 2 - (30 - i * 4) * k, H * 0.66 + i * H * 0.055, (60 - i * 8) * k, 4 * k);
+    } else if (kind === 'cat') {
+      g.fillStyle = '#19d3a2'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#f0a050'; g.beginPath(); g.ellipse(W / 2, H * 0.6, 62 * k, 58 * k, 0, 0, Math.PI * 2); g.fill();
+      for (const sx of [-1, 1]) { g.beginPath(); g.moveTo(W / 2 + sx * 58 * k, H * 0.6 - 24 * k); g.lineTo(W / 2 + sx * 36 * k, H * 0.6 - 82 * k); g.lineTo(W / 2 + sx * 12 * k, H * 0.6 - 44 * k); g.fill(); }
+      g.fillStyle = '#2b1b6e'; for (const sx of [-1, 1]) { g.beginPath(); g.ellipse(W / 2 + sx * 24 * k, H * 0.6 - 8 * k, 7 * k, 11 * k, 0, 0, Math.PI * 2); g.fill(); }
+      g.fillStyle = '#f7e3c4'; g.beginPath(); g.ellipse(W / 2, H * 0.6 + 22 * k, 26 * k, 16 * k, 0, 0, Math.PI * 2); g.fill();
+    } else if (kind === 'skyline') {
+      g.fillStyle = '#2b1b6e'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#ffe08a'; g.beginPath(); g.arc(W * 0.75, H * 0.2, 16 * k, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#4a4278'; const bs = [[0, 0.55, 0.2], [0.18, 0.4, 0.16], [0.32, 0.62, 0.14], [0.45, 0.33, 0.18], [0.62, 0.5, 0.16], [0.77, 0.42, 0.23]];
+      for (const [x, y, w] of bs) g.fillRect(x * W, y * H, w * W, H);
+      g.fillStyle = '#ffc933'; for (let i = 0; i < 26; i++) g.fillRect(((i * 37) % 180) / 192 * W + 6 * k, H * 0.45 + ((i * 53) % 110) / 240 * H, 5 * k, 7 * k);
+    } else {
+      g.fillStyle = '#f6f1ea'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#ffc933'; g.beginPath(); g.arc(W * 0.35, H * 0.35, 50 * k, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#2b1b6e'; g.fillRect(W * 0.45, H * 0.45, W * 0.45, H * 0.4);
+      g.fillStyle = '#19d3a2'; g.beginPath(); g.moveTo(0, H); g.lineTo(W * 0.6, H * 0.55); g.lineTo(W * 0.75, H); g.fill();
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+// lays a painting into a kit frame: 74% of the frame's face, 2 mm in front of it
+function hangPainting(root: THREE.Object3D, frame: THREE.Object3D, kind: Parameters<typeof painting>[0]) {
+  frame.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromObject(frame), s = b.getSize(new THREE.Vector3());
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(s.x * 0.74, s.y * 0.74), new THREE.MeshStandardMaterial({ map: painting(kind, s.x / s.y), roughness: 0.8 }));
+  m.position.set((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, b.max.z + 0.002);
+  m.castShadow = false; m.receiveShadow = true;
+  root.add(m);
+}
+
+// ---- real-size kitchen and dining pieces (the kit's were stretched or faceted next to the avatar) ----
+// A retro two-door fridge, 0.70 wide x 0.70 deep x 1.80 tall, built facing +z.
+function buildFridge() {
+  const g = new THREE.Group();
+  const body = mat('#3fc9a6', { rough: 0.35 });
+  const chrome = mat('#dfe3ea', { rough: 0.2, metal: 0.85 });
+  const dark = mat('#24443d', { rough: 0.6 });
+  g.add(rbox(0.70, 1.76, 0.66, body, 0.07, { y: 0.04 }));
+  // the small parts cast no shadow (invisible at this size, and each would cost a shadow-pass draw call)
+  g.add(noShadow(rbox(0.66, 0.012, 0.02, dark, 0.004, { y: 1.22, z: 0.33 }))); // the line between freezer and fridge doors
+  for (const [y, h] of [[0.72, 0.36], [1.3, 0.24]]) g.add(noShadow(rbox(0.035, h, 0.045, chrome, 0.015, { x: 0.27, y, z: 0.35 })));
+  g.add(noShadow(rbox(0.12, 0.035, 0.01, chrome, 0.012, { y: 1.62, z: 0.335 }))); // badge
+  for (const x of [-0.27, 0.27]) for (const z of [-0.25, 0.25]) g.add(noShadow(cyl(0.03, 0.025, 0.04, dark, { x, z }, 12)));
+  mergeStatic(g);
+  return g;
+}
+// The sink counter: 1.29 wide, 0.62 deep, top at 0.91, a basin and a faucet 0.34 m above the top.
+function buildSinkCounter() {
+  const g = new THREE.Group();
+  const cab = mat('#f3efe8', { rough: 0.6 });
+  const top = mat('#e8843f', { rough: 0.45 });
+  const knob = top;
+  const steel = mat('#c9ced8', { rough: 0.25, metal: 0.8 });
+  const line = mat('#d9d3c9', { rough: 0.7 });
+  g.add(rbox(1.29, 0.85, 0.60, cab, 0.02));
+  g.add(rbox(1.33, 0.06, 0.64, top, 0.02, { y: 0.85, z: 0.01 }));
+  for (const x of [-0.32, 0.32]) {
+    g.add(noShadow(rbox(0.6, 0.012, 0.01, line, 0.004, { x, y: 0.62, z: 0.3 })));
+    g.add(noShadow(sph(0.028, knob, { x: x + (x < 0 ? 0.2 : -0.2), y: 0.42, z: 0.31 }, 16, 12)));
+    g.add(noShadow(sph(0.022, knob, { x, y: 0.7, z: 0.31 }, 14, 10)));
+  }
+  g.add(noShadow(rbox(1.29, 0.012, 0.01, line, 0.004, { y: 0.06, z: 0.3 })));
+  // basin set into the top, and a goose-neck faucet behind it
+  g.add(noShadow(rbox(0.5, 0.012, 0.36, steel, 0.05, { x: -0.18, y: 0.906, z: 0.02 })));
+  g.add(noShadow(cyl(0.022, 0.026, 0.26, steel, { x: -0.18, y: 0.91, z: -0.22 }, 16)));
+  const neck = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.016, 10, 24, Math.PI), steel);
+  neck.position.set(-0.18, 1.17, -0.14); neck.rotation.y = Math.PI / 2;
+  g.add(noShadow(neck));
+  g.add(noShadow(cyl(0.016, 0.02, 0.06, steel, { x: -0.18, y: 1.11, z: -0.06 }, 12)));
+  g.add(noShadow(cyl(0.012, 0.012, 0.05, steel, { x: -0.1, y: 0.91, z: -0.22 }, 10)));
+  mergeStatic(g);
+  return g;
+}
+// A round dining table, 0.80 across with its top at 0.76, and smooth edges (64 segments).
+function buildDiningTable() {
+  const g = new THREE.Group();
+  const wood = mat('#e07b39', { rough: 0.5 });
+  const dark = mat('#3b3742', { rough: 0.45, metal: 0.3 });
+  g.add(cyl(0.40, 0.40, 0.035, wood, { y: 0.725 }, 64));
+  g.add(cyl(0.385, 0.37, 0.02, wood, { y: 0.705 }, 64));
+  g.add(cyl(0.045, 0.05, 0.68, dark, { y: 0.03 }, 24));
+  g.add(cyl(0.24, 0.26, 0.03, dark, { y: 0 }, 48));
+  mergeStatic(g);
+  return g;
+}
+// A round stool. seat: seat-top height; foot: a footrest ring (bar stools).
+export function buildStool(seat: number, foot = false) {
+  const g = new THREE.Group();
+  const wood = mat('#8a5a3c', { rough: 0.55 });
+  const leg = mat('#6b4630', { rough: 0.6 });
+  g.add(cyl(0.18, 0.18, 0.045, wood, { y: seat - 0.045 }, 48));
+  g.add(cyl(0.165, 0.16, 0.02, leg, { y: seat - 0.065 }, 48));
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const l = cyl(0.018, 0.022, seat - 0.06, leg, { x: Math.sin(a) * 0.12, z: Math.cos(a) * 0.12 }, 12);
+    l.rotation.set(Math.cos(a) * 0.08, 0, -Math.sin(a) * 0.08);
+    g.add(l);
+  }
+  if (foot) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.012, 8, 48), mat('#c9ced8', { rough: 0.3, metal: 0.8 }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = seat * 0.38;
+    g.add(noShadow(ring));
+  }
+  mergeStatic(g);
+  return g;
+}
+
 // A task chair built around the avatar: seat at 49 cm, the backrest where his back really is, a gas lift and
 // five casters. Built facing +z (the backrest at -z).
 function officeChair() {
@@ -185,6 +375,7 @@ export function buildHouse(kit: Kit): House {
   const root = new THREE.Group();
   const spots: Record<string, Spot> = {};
   const lamps: THREE.PointLight[] = [];
+  const glows: Glow[] = [];
   const views: THREE.MeshBasicMaterial[] = [];
   const blocks: House['blocks'] = [];
   const cut = mat(SECTION, { rough: 0.9 });
@@ -331,11 +522,12 @@ export function buildHouse(kit: Kit): House {
   spots.sleep = { x: 1.8 + 0.43, y: bedInfo.top, z: 0.45, face: 0, pose: 'sleep' };
   const nightstand = (x: number) => {
     at(root, piece(kit, 'cabsmall', KK * 0.7), x, 0, 0.27, 0);
-    at(root, piece(kit, 'lamptable', KK * 0.48), x, 0.48, 0.28, 0);
+    const tl = at(root, piece(kit, 'lamptable', KK * 0.48), x, 0.48, 0.28, 0);
     const pl = new THREE.PointLight('#ffcf8a', 0, 3.2, 1.6);
     pl.position.set(x, 0.85, 0.45);
     root.add(pl);
     lamps.push(pl);
+    glows.push({ ...addGlow(root, pl, [x, 0.8, 0.3, 0.55], [x, 0.488, 0.3, 0.6]), shade: splitShade(tl, 0.45) });
     blocks.push({ x0: x - 0.3, x1: x + 0.3, z0: 0, z1: 0.55 });
   };
   nightstand(0.33);
@@ -357,7 +549,7 @@ export function buildHouse(kit: Kit): House {
   at(root, wardrobe, 0.33, 0, 4.25);
   blocks.push({ x0: 0, x1: 0.66, z0: 3.55, z1: 4.95 });
   spots.wardrobe = { x: 1.05, z: 4.25, face: -90 };
-  at(root, piece(kit, 'frameA', KK * 0.72), 3.25, 1.4, 0.02, 0);
+  hangPainting(root, at(root, piece(kit, 'frameA', KK * 0.72), 3.25, 1.4, 0.02, 0), 'sunset');
 
   // ---------- living room ----------
   at(root, piece(kit, 'rug', KK * 1.02), 5.4, 0.004, 2.85, 0);
@@ -385,16 +577,17 @@ export function buildHouse(kit: Kit): House {
   spots.couch = { x: 5.4, y: 0.313 + LIFT, z: 4.25, face: 180, pose: 'sit' };
   at(root, piece(kit, 'tablelow', KK * 0.55), 5.4, 0, 2.3, 0);
   blocks.push({ x0: 4.75, x1: 6.05, z0: 1.9, z1: 2.7 });
-  const fl = at(root, piece(kit, 'lampstand', KK * 0.78), 3.95, 0, 4.7, 0);
+  const fl = at(root, piece(kit, 'lampstand', 0.635), 3.95, 0, 4.7, 0); // 1.60 m tall
   fl.userData.id = 'lamp';
-  blocks.push({ x0: 3.78, x1: 4.12, z0: 4.53, z1: 4.87 }); // its base: walk around it
+  blocks.push({ x0: 3.75, x1: 4.15, z0: 4.5, z1: 4.9 }); // its base: walk around it
   const fpl = new THREE.PointLight('#ffd49a', 0, 4.5, 1.4);
-  fpl.position.set(3.95, 1.75, 4.7);
+  fpl.position.set(3.95, 1.42, 4.7); // inside the shade
   root.add(fpl);
   lamps.push(fpl);
+  glows.push({ ...addGlow(root, fpl, [3.95, 1.45, 4.7, 0.9], [3.95, 0.006, 4.7, 1.8]), shade: splitShade(fl, 0.78) });
   at(root, piece(kit, 'shelfsmall', KK * 0.8), 4.1, 1.55, 0.02, 0);
-  at(root, piece(kit, 'frameB', KK * 0.58), 6.75, 1.6, 0.02, 0);
-  at(root, piece(kit, 'frameM', KK * 0.55), 6.75, 1.05, 0.02, 0);
+  hangPainting(root, at(root, piece(kit, 'frameB', KK * 0.58), 6.75, 1.6, 0.02, 0), 'cat');
+  hangPainting(root, at(root, piece(kit, 'frameM', KK * 0.55), 6.75, 1.05, 0.02, 0), 'skyline');
 
   // ---------- desk ----------
   const desk = new THREE.Group();
@@ -423,14 +616,13 @@ export function buildHouse(kit: Kit): House {
   root.add(rbox(0.07, 0.025, 0.11, mat('#efedf5', { rough: 0.5 }), 0.012, { x: 8.32, y: 0.775, z: 0.6 }));
   spots.keys = { x: 7.9, y: 0.795, z: 0.6, face: 180 };
   spots.mouse = { x: 8.32, y: 0.8, z: 0.6, face: 180 };
-  root.add(cyl(0.045, 0.04, 0.11, mat('#e86a4a', { rough: 0.4 }), { x: 7.45, y: 0.775, z: 0.35 }, 16));
+  root.add(cyl(0.045, 0.04, 0.11, mat('#e86a4a', { rough: 0.4 }), { x: 8.42, y: 0.775, z: 0.42 }, 16)); // the mug: right of the monitor (Mitzi lies left of it)
   const chair = at(root, officeChair(), 7.9, 0, 0.98, 180);
   chair.userData.id = 'desk';
   spots.desk = { x: 7.9, y: 0.49, z: 0.98, face: 180, pose: 'type', seat: chair, pull: 0.42 };
 
   // ---------- kitchen ----------
-  const cs: [number, number, number] = [KK * 0.95, KK * 1.3, KK * 0.46];
-  const sink = at(root, piece(kit, 'countersink', 1, cs), 9.35, 0, 0.32, 0);
+  const sink = at(root, buildSinkCounter(), 9.35, 0, 0.31, 0);
   sink.userData.id = 'sink';
   // a real range at counter height (the kit's was a camping hotplate on the floor)
   const { g: range, stove } = buildRange();
@@ -438,17 +630,19 @@ export function buildHouse(kit: Kit): House {
   range.userData.id = 'stove';
   blocks.push({ x0: 8.7, x1: 11.4, z0: 0, z1: 0.68 });
   spots.kitchen = { x: 10.21, z: 1.0, face: 180, pose: 'cook' }; // in front of the pan, clear of the fridge
-  const fridge = at(root, piece(kit, 'fridge', KK, [KK * 0.95, KK * 1.15, KK * 0.62]), 11.02, 0, 1.55, -90);
+  // a real fridge (0.70 x 0.70 x 1.80) with its back to the garage wall, the door facing the kitchen
+  const fridge = at(root, buildFridge(), 11.13, 0, 1.55, -90);
   fridge.userData.id = 'fridge';
-  blocks.push({ x0: 10.4, x1: 11.5, z0: 1.0, z1: 2.15 });
-  spots.fridge = { x: 9.95, z: 1.6, face: 90 };
+  blocks.push({ x0: 10.78, x1: 11.5, z0: 1.2, z1: 1.9 });
+  spots.fridge = { x: 10.2, z: 1.55, face: 90 };
   // dining height: table top at 76 cm, stool seat at 49 cm (the kit pieces were coffee-table sized)
-  at(root, piece(kit, 'roundtable', 1, [0.56, 0.76, 0.56]), 9.6, 0, 3.9, 0);
-  const stool = at(root, piece(kit, 'stool', 1, [0.55, 0.98, 0.55]), 9.6, 0, 4.62, 0);
+  at(root, buildDiningTable(), 9.6, 0, 3.9, 0);
+  const stool = at(root, buildStool(0.49), 9.6, 0, 4.62, 0);
   stool.userData.id = 'eat';
   blocks.push({ x0: 9.1, x1: 10.1, z0: 3.4, z1: 4.4 });
   spots.eat = { x: 9.6, y: 0.49, z: 4.62, face: 180, pose: 'sit', seat: stool, pull: 0.36 };
-  at(root, piece(kit, 'plate', KK * 0.42), 9.6, 0.765, 4.02, 0);
+  // a smooth plate (64 segments), resting on the table top
+  root.add(cyl(0.12, 0.09, 0.016, mat('#f7f4ee', { rough: 0.3 }), { x: 9.6, y: 0.76, z: 4.02 }, 64));
   spots.plate = { x: 9.6, y: 0.78, z: 4.02, face: 0 };
   at(root, piece(kit, 'jarB', KK * 0.6), 8.95, 0.9, 0.3, 0);
 
@@ -740,5 +934,5 @@ export function buildHouse(kit: Kit): House {
     return out;
   };
 
-  return { root, spots, tv, monitor, lamps, car, paintCar, setTime, blocks, setUnlocked, wallscreen, bed: bedInfo, door: leaf, setRoll, stove, unlockBlocks };
+  return { root, spots, tv, monitor, lamps, car, paintCar, setTime, blocks, setUnlocked, wallscreen, bed: bedInfo, glows, door: leaf, setRoll, stove, unlockBlocks };
 }

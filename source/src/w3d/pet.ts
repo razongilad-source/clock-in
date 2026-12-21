@@ -17,7 +17,7 @@ export type CatWorld = {
   free: (x: number, z: number) => boolean;
 };
 // a place up on furniture: where to stand on it, at what height, and the floor spot she jumps from
-type Perch = { x: number; z: number; y: number; fromX: number; fromZ: number; face: number; pose: Pose };
+type Perch = { x: number; z: number; y: number; fromX: number; fromZ: number; face: number; pose: Pose; soft?: boolean };
 type Pose = 'stand' | 'sit' | 'loaf' | 'curl';
 
 function stripes() {
@@ -56,6 +56,9 @@ export class Cat {
   private next = 0;
   private look = new THREE.Vector3();
   private happy = 0;
+  private m = new THREE.Matrix4();
+  private inv = new THREE.Matrix4();
+  private hb = new THREE.Box3();
 
   constructor(private perches: Record<string, Perch>) {
     const fur = new THREE.MeshStandardMaterial({ color: '#ffffff', map: stripes(), roughness: 0.85 });
@@ -116,6 +119,7 @@ export class Cat {
       g.position.set(side * 0.045, front ? 0 : 0, front ? 0.24 : 0);
       const leg = new THREE.Mesh(legG, orange); leg.position.y = -0.07; g.add(leg);
       const paw = new THREE.Mesh(pawG, cream); paw.position.set(0, -0.142, 0.01); paw.scale.set(1, 0.6, 1.3); g.add(paw);
+      paw.userData.noCast = true; // the leg's shadow already reaches the ground
       this.torso.add(g);
       this.legs.push({ g, front, side, ph: (front ? 0 : Math.PI) + (side > 0 ? Math.PI : 0) });
     }
@@ -127,6 +131,7 @@ export class Cat {
       const r = 0.017 - i * 0.0012;
       const seg = new THREE.Mesh(new THREE.CapsuleGeometry(r, 0.03, 4, 8), i === 6 ? new THREE.MeshStandardMaterial({ color: '#c96f2a', roughness: 0.85 }) : orange);
       seg.rotation.x = Math.PI / 2; seg.position.z = -0.021;
+      if (i >= 3) seg.userData.noCast = true; // the thin end of the tail: its shadow would be a pencil line
       j.add(seg);
       parent.add(j);
       this.tail.push(j);
@@ -137,7 +142,7 @@ export class Cat {
       const m = o as THREE.Mesh;
       if (m.isMesh) {
         const g = m.geometry as THREE.BufferGeometry; g.computeBoundingSphere();
-        m.castShadow = !m.userData.small && (g.boundingSphere?.radius ?? 0) > 0.02;
+        m.castShadow = !m.userData.small && (g.boundingSphere?.radius ?? 0) > 0.02 && !m.userData.noCast;
         m.receiveShadow = false;
       }
       o.userData.id = 'cat';
@@ -195,7 +200,9 @@ export class Cat {
 
   private animate(dt: number, W: CatWorld) {
     const { sit, loaf, curl } = this.pose, down = Math.max(loaf, curl), T = W.t;
-    this.gait += dt * (4 + this.speed * 15);
+    // one full stride carries her ~0.29 m (two paw sweeps of the 14 cm leg at ±0.55 rad), so the cadence follows
+    // her speed and the paws do not skate; standing still, the legs stop
+    this.gait += dt * this.speed * 21.5;
     const walk = Math.min(1, this.speed / 0.4) * (1 - down);
     const air = this.jump ? 1 : 0;
     // torso: sitting tips it up at the hips; loaf/curl lower it to the ground; breathing
@@ -206,10 +213,11 @@ export class Cat {
     for (const L of this.legs) {
       const swing = Math.sin(this.gait + L.ph) * 0.55 * walk;
       let rx = swing;
-      // sitting keeps the front legs upright and folds the haunches; a loaf stretches the paws forward;
-      // curled up asleep every leg is tucked under her
-      if (L.front) rx += 0.62 * sit - 1.35 * loaf + 1.5 * curl - 0.6 * air;
-      else rx += -0.9 * sit + 1.45 * loaf - 1.45 * curl + 0.7 * air;
+      // sitting keeps the front legs upright and folds the haunches; in a loaf every paw is tucked out of sight
+      // under her (front legs folded back under the chest, hind legs forward under the belly); curled up asleep
+      // too, rolled a little onto her side
+      if (L.front) rx += 0.62 * sit + 1.4 * loaf + 1.5 * curl - 0.6 * air;
+      else rx += -0.9 * sit - 1.4 * loaf - 1.45 * curl + 0.7 * air;
       L.g.rotation.x = rx;
       L.g.scale.y = L.front ? 1 + 0.44 * sit : 1;
     }
@@ -230,8 +238,58 @@ export class Cat {
     this.tail.forEach((j, i) => {
       const f = i / 6;
       j.rotation.x = (-0.9 * up) * (i === 0 ? 1 : 0.18) + (0.35 * sit + 0.15 * loaf) * (i === 0 ? 1 : 0.1) + (1 - up) * (1 - sit) * (1 - down) * (i === 0 ? 0.6 : 0.05);
-      j.rotation.y = Math.sin(T * (up > 0.5 ? 3 : 1.2) - i * 0.6) * (0.12 + 0.1 * f) * (1 - curl) - curl * 0.5 + sit * 0.22;
+      j.rotation.y = Math.sin(T * (up > 0.5 ? 3 : 1.2) - i * 0.6) * (0.12 + 0.1 * f) * (1 - curl) - curl * 0.5 - loaf * 0.4 + sit * 0.22;
     });
+    if (!air) this.gravity(walk, down, sit);
+  }
+
+  // the lowest point of a sphere (centre c, radius r, extra scale s) under object o, in her own space, where the
+  // ground she stands on is y = 0
+  private low(o: THREE.Object3D, cx: number, cy: number, cz: number, r: number, sx = 1, sy = 1, sz = 1) {
+    const e = this.m.multiplyMatrices(this.inv, o.matrixWorld).elements;
+    return e[1] * cx + e[5] * cy + e[9] * cz + e[13] - r * Math.hypot(e[1] * sx, e[5] * sy, e[9] * sz);
+  }
+
+  // Gravity, after the pose is set: when she sits or lies, her rump or belly rests on what is under her; her head
+  // never goes into it; a paw that should stand on it stands on it, and no paw goes through it. Soft things (the
+  // bed, the sofa) give a little under her weight.
+  private gravity(walk: number, down: number, sit: number) {
+    const rest = this.perch?.soft && this.y > 0.01 ? -0.012 : -0.003;
+    this.root.updateMatrixWorld(true);
+    this.inv.copy(this.root.matrixWorld).invert();
+    const bodyLow = () => Math.min(this.low(this.body, 0, 0, 0.1, 0.068), this.low(this.body, 0, 0, -0.1, 0.068));
+    // 1. the body: pulled down onto the ground as much as she sits or lies, and never into it
+    const b = bodyLow();
+    let dy = (rest - b) * Math.max(down, sit);
+    if (b + dy < rest) dy = rest - b;
+    if (Math.abs(dy) > 1e-4) { this.torso.position.y += dy; this.torso.updateMatrixWorld(true); }
+    // 2. the head (skull and muzzle) stays on top of the ground
+    const h = this.head;
+    let hl = Math.min(this.low(h, 0, 0, 0, 0.066, 1.05, 0.92, 0.95), this.low(h, 0, -0.022, 0.052, 0.032, 1.3, 0.8, 0.8));
+    if (down > 0.2) { this.hb.setFromObject(h, true); hl = this.hb.min.y - this.root.matrixWorld.elements[13]; }
+    if (hl < rest) { h.position.y += rest - hl; h.updateMatrixWorld(true); }
+    // 3. the paws: standing or sitting still, each one rests on the ground; walking or lying, none goes into it.
+    // A leg is swung to fix its height; one that is nearly upright (a sitting cat's front legs) is shortened or
+    // lengthened instead, since swinging it would barely change its height
+    const plant = (1 - walk) * (1 - down);
+    for (const L of this.legs) {
+      const paw = L.g.children[1];
+      const e = this.low(paw, 0, 0, 0, 0.024) - rest; // + floating, - sunk in
+      const want = e < 0 ? e : e * plant;
+      if (Math.abs(want) < 0.002) continue;
+      const rx = L.g.rotation.x;
+      L.g.rotation.x = rx + 0.05; L.g.updateMatrixWorld(true);
+      const slope = (this.low(paw, 0, 0, 0, 0.024) - rest - e) / 0.05;
+      if (Math.abs(slope) > 0.04) L.g.rotation.x = rx - THREE.MathUtils.clamp(want / slope, -0.6, 0.6);
+      else {
+        L.g.rotation.x = rx;
+        const s0 = L.g.scale.y;
+        L.g.scale.y = s0 + 0.1; L.g.updateMatrixWorld(true);
+        const ss = (this.low(paw, 0, 0, 0, 0.024) - rest - e) / 0.1;
+        L.g.scale.y = Math.abs(ss) > 0.02 ? THREE.MathUtils.clamp(s0 - want / ss, 0.75, 1.6) : s0;
+      }
+      L.g.updateMatrixWorld(true);
+    }
   }
 
   private go(W: CatWorld, x: number, z: number) {
@@ -265,7 +323,7 @@ export class Cat {
     this.plan = plan;
     this.leavePerch(W, () => {
       if (plan === 'beg') this.go(W, 9.75, 1.55);
-      else if (plan === 'table') this.go(W, 10.15, 4.45);
+      else if (plan === 'table') this.go(W, 10.25, 3.95); // by the round table, across from his stool
       else {
         const d = Math.hypot(a.x - r.x, a.z - r.z);
         if (d > 1.5 || Math.random() < 0.25) {

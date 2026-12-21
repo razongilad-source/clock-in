@@ -510,9 +510,12 @@ export class World3D {
     // Mitzi the cat and the places she likes to be (up on furniture, and the floor spot she jumps from)
     const B = this.house.bed;
     this.cat = new Cat({
-      bed: { x: B.x0 + 0.42, z: 1.9, y: B.top + 0.045, fromX: B.x0 + 0.42, fromZ: B.z1 + 0.3, face: 200, pose: 'curl' },
-      couch: { x: 4.85, z: 4.22, y: 0.49, fromX: 4.85, fromZ: 3.45, face: 100, pose: 'loaf' },
-      desk: { x: 7.38, z: 0.5, y: 0.775, fromX: 6.9, fromZ: 0.62, face: 90, pose: 'loaf' },
+      // measured surfaces (ray-cast): the quilt at the foot of the bed; the free seat between the sofa's arm and
+      // him (x 4.7-5.2, front of the cushions, clear of the throw pillow) where she fits curled up; the strip of desk
+      // between the monitor and the keyboard (z 0.33-0.47), jumped onto from the floor left of his chair
+      bed: { x: B.x0 + 0.42, z: 1.9, y: B.top + 0.045, fromX: B.x0 + 0.42, fromZ: B.z1 + 0.3, face: 200, pose: 'curl', soft: true },
+      couch: { x: 4.9, z: 3.97, y: 0.49, fromX: 4.9, fromZ: 3.4, face: 90, pose: 'curl', soft: true },
+      desk: { x: 7.6, z: 0.4, y: 0.775, fromX: 7.45, fromZ: 1.02, face: 90, pose: 'loaf' },
     });
     this.house.root.add(this.cat.root);
     this.screens = this.places.home.screens;
@@ -616,7 +619,10 @@ export class World3D {
     this.hemi.color.set(night > 0.5 ? '#c9c4ff' : '#fff6ea');
     this.fill.intensity = 0.5 * (1 - night * 0.6);
     // lamps on in the evening; when he falls asleep they go out (only a dim glow stays)
-    for (const l of this.house.lamps) l.intensity = night * 2.2 * (this.wasAsleep ? 0.12 : 1);
+    // (the lamps ease toward this in stepFurniture, so going out when he falls asleep is a 0.4 s fade, not a cut)
+    for (const l of this.house.lamps) l.userData.target = night * 2.2 * (this.wasAsleep ? 0 : 1);
+    this.night = night;
+    this.fill.userData.base = this.fill.intensity;
     this.house.setTime(night > 0.5 ? 'night' : dusk > 0.3 ? 'dusk' : 'day');
   }
 
@@ -1260,6 +1266,24 @@ export class World3D {
       this.puffs.push({ m, born: this.t, life: 3.2, v: new THREE.Vector3(0.03, 0.16, 0.02), z: true });
     }
     if (asleep !== this.wasAsleep) { this.wasAsleep = asleep; this.applyTime(); }
+    // lamps fade to their target; the halo and the light pool show how much each lamp is on
+    const lk = 1 - Math.exp(-dt * 8);
+    for (const l of this.house.lamps) if (l.userData.target !== undefined) l.intensity += (l.userData.target - l.intensity) * lk;
+    for (const gl of this.house.glows) {
+      const on = THREE.MathUtils.clamp(gl.light.intensity / gl.max, 0, 1);
+      (gl.halo.material as THREE.SpriteMaterial).opacity = on * 0.6;
+      if (gl.shade) gl.shade.emissiveIntensity = on * 0.85;
+      (gl.pool.material as THREE.MeshBasicMaterial).opacity = on * 0.55;
+      gl.halo.visible = gl.pool.visible = on > 0.01;
+    }
+    // the TV at night throws a cool, flickering light on him (no new light: the front fill light takes it on)
+    const tvOn = this.placeId === 'home' && this.activity === 'tv' && this.night > 0.5;
+    const base = (this.fill.userData.base as number) ?? this.fill.intensity;
+    const flick = 0.42 + 0.12 * Math.sin(this.t * 4.4) + 0.06 * Math.sin(this.t * 8.2 + 1.3);
+    const ft = tvOn ? flick : base;
+    this.fill.intensity += (ft - this.fill.intensity) * (1 - Math.exp(-dt * 6));
+    this.tvMix += ((tvOn ? 1 : 0) - this.tvMix) * (1 - Math.exp(-dt * 3));
+    this.fill.color.copy(this.fillWhite).lerp(this.tvBlue, this.tvMix);
     // cooking: shake the pan, glow, brown the patty, steam; done after ~10 s
     const st = this.house.stove;
     const cooking = this.activity === 'cook' && this.armMode === 'cook' && this.cookT >= 0;
@@ -1394,6 +1418,10 @@ export class World3D {
   private armMode: 'none' | 'type' | 'eat' | 'cook' = 'none';
   private want = new THREE.Vector3();
   private wasAsleep = false;
+  private night = 0;
+  private tvMix = 0;
+  private tvBlue = new THREE.Color('#8fb6ff');
+  private fillWhite = new THREE.Color('#dfe6ff');
   petCat() { this.cat.pet(); }
   private cookT = -1;
   private doorA = 0; // the garage door leaf: 0 closed .. 1 open
