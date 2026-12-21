@@ -27,11 +27,28 @@ export const profitText = (p: number) =>
 
 export const nDeals = (n: number) => tx(`${n} ${n === 1 ? 'deal' : 'deals'}`, n === 1 ? 'עסקה אחת' : `${n} עסקאות`);
 
-// What a deal adds to the month's income: its profit, and only while the money is marked as received.
-// A sale at a loss adds nothing and takes nothing away, and so does one with no cost written.
-export const incomeOf = (d: Deal) => (d.paid ? Math.max(0, profitOf(d) ?? 0) : 0);
-export const dealsIncome = (list: Deal[], monthPrefix: string) =>
-  agorot(list.reduce((a, d) => a + (d.date.startsWith(monthPrefix) ? incomeOf(d) : 0), 0));
+// Profit as a share of what the item cost him (bought for 600, sold for 1000: 67%). null with no cost, or a free item.
+export const pctOf = (d: Pick<Deal, 'cost' | 'price'>) => {
+  const p = profitOf(d);
+  return p === null || !d.cost ? null : (p / d.cost) * 100;
+};
+export const pctText = (p: number) => `${p > 0 ? '+' : p < 0 ? '−' : ''}${Math.abs(p) < 10 && Math.round(p) !== p ? Math.abs(p).toFixed(1) : Math.round(Math.abs(p))}%`;
+
+// How much of the price is in his hands: the parts paid so far, or all of it once marked paid in one go.
+export const receivedOf = (d: Deal) => (d.got?.length ? agorot(d.got.reduce((a, x) => a + x.amount, 0)) : d.paid ? d.price : 0);
+
+// What a deal adds to a month's income. Paid in one go: its profit, in the month of the sale. Paid in parts: each
+// part brings its share of the profit (part / price) into the month it was paid. A loss adds nothing and takes
+// nothing away, and so does a deal with no cost written.
+export function incomeIn(d: Deal, monthPrefix: string) {
+  const p = Math.max(0, profitOf(d) ?? 0);
+  if (!p || d.price <= 0) return 0;
+  if (d.got?.length) return d.got.reduce((a, x) => a + (x.date.startsWith(monthPrefix) ? p * Math.min(1, x.amount / d.price) : 0), 0);
+  return d.paid && d.date.startsWith(monthPrefix) ? p : 0;
+}
+// All the income a deal has brought so far, whatever the month.
+export const incomeOf = (d: Deal) => agorot(Math.max(0, profitOf(d) ?? 0) * (d.price > 0 ? Math.min(1, receivedOf(d) / d.price) : 0));
+export const dealsIncome = (list: Deal[], monthPrefix: string) => agorot(list.reduce((a, d) => a + incomeIn(d, monthPrefix), 0));
 
 export function sumDeals(list: Deal[]) {
   const t = { count: list.length, sold: 0, cost: 0, profit: 0, noCost: 0, owed: 0 };
@@ -39,7 +56,7 @@ export function sumDeals(list: Deal[]) {
     const p = profitOf(d);
     t.sold += d.price;
     if (p === null) t.noCost += 1; else { t.cost += d.cost ?? 0; t.profit += p; }
-    if (!d.paid) t.owed += d.price;
+    t.owed += Math.max(0, d.price - receivedOf(d));
   }
   return t;
 }

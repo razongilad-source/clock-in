@@ -26,7 +26,9 @@ export type OffMap = Record<string, OffKind>;
 export type Payslip = { gross: number; net: number };
 export type Payslips = Record<string, Payslip>;
 // Something of his own sold to someone he knows. cost is null when he didn't write it.
-export type Deal = { id: string; item: string; buyer: string; date: string; cost: number | null; price: number; paid: boolean };
+// got: the payments received so far when the buyer pays in parts (date YYYY-MM-DD, amount in shekels).
+// paid is true once all of it is in; a deal paid in one go has no got list.
+export type Deal = { id: string; item: string; buyer: string; date: string; cost: number | null; price: number; paid: boolean; got?: { date: string; amount: number }[] };
 export type Settings = {
   name: string; activeJobId: string; remind: boolean; hour: number; minute: number;
   goal: number;             // monthly goal in shekels, 0 for none

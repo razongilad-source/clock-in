@@ -615,7 +615,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
             </View>
             <View style={{ flexDirection: 'row', gap: 6 }}>
               <Chip icon="⏱" big={`${Math.round(stats.monthHours)}${tx('h', ' ש׳')}`} small={tx('this month', 'החודש')} />
-              <Chip icon="💰" big={hide ? '•••' : `${stats.goal ? Math.min(100, Math.round((stats.saved / stats.goal) * 100)) : 0}%`} small={tx('of goal', 'מהיעד')} />
+              <Chip icon="💰" big={hide ? '•••' : `${stats.goal ? Math.max(0, Math.min(100, Math.round((stats.saved / stats.goal) * 100))) : 0}%`} small={tx('of goal', 'מהיעד')} />
               <Chip icon="📈" big={compact(stats.invested, hide)} small={stats.invested ? (stats.gain >= 0 ? tx('in the green', 'בירוק') : tx('in the red', 'באדום')) : tx('invested', 'מושקע')} tint={stats.invested ? (stats.gain >= 0 ? C.mint : C.coral) : undefined} />
               <Chip icon="🔥" big={String(stats.streak)} small={tx('day streak', 'ימים ברצף')} />
             </View>

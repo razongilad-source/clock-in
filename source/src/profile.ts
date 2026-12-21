@@ -78,8 +78,8 @@ export function overview(d: Data, p: Profile, now: number) {
   const owed = sum('debt');
   const income = incomeBase(d, now);
   const left = income.net - spend - repay;
-  // The goal counts money that can be reached: bank, savings and investments.
-  const reachable = cash + invested;
+  // The goal counts the money that is really his: bank, savings and investments, minus what he still owes.
+  const reachable = cash + invested - owed;
   const t = new Date(now);
   const [gy, gm] = p.goalBy.split('-').map(Number);
   const monthsLeft = Math.max(1, (gy - t.getFullYear()) * 12 + (gm - 1 - t.getMonth()) + 1);
