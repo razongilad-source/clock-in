@@ -7,7 +7,7 @@ import { woodFloor, plaster, concrete, windowView } from './tex';
 import { rbox, box, cyl, mat, panel, CanvasTex, texMat, FONT } from './core';
 
 export type Place = {
-  id: 'work' | 'bar';
+  id: 'work' | 'bar' | 'garden';
   root: THREE.Group;
   spots: Record<string, Spot>;
   blocks: { x0: number; x1: number; z0: number; z1: number }[];

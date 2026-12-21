@@ -22,7 +22,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d13';
+const BUILD = '3d14';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
@@ -258,6 +258,7 @@ const LABELS: Record<string, [string, string]> = {
   neon: ['Clock in. Level up.', 'מחתימים. עולים רמה.'], sofa: ['Your new armchair 🛋️', 'הכורסה החדשה שלך 🛋️'],
   bench: ['Test bench', 'עמדת בדיקות'], tester: ['Harness test: PASS ✓', 'בדיקת רתמה: PASS ✓'], drum: ['Cable drum', 'תוף כבלים'], cart: ['Parts cart', 'עגלת חלקים'], lamp2: ['Magnifier lamp 🔍', 'מנורת זכוכית מגדלת 🔍'],
   counter: ['The bar', 'הבר'], stool: ['Bar stool', 'כיסא בר'],
+  lounge: ['Golden hour in the garden 🌅', 'שעת זהב בגינה 🌅'],
 };
 
 function useStats(s: SimStore) {
@@ -351,7 +352,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   }, []);
 
   const placeOf = (sc: SceneId): PlaceId => (sc === 'garage' ? 'home' : sc);
-  const presentIn = (sc: SceneId) => (live ? live.scene === sc : sc === 'home' || sc === 'garage');
+  const presentIn = (sc: SceneId) => (live ? live.scene === sc : sc === 'home' || sc === 'garage' || sc === 'garden');
   function enter(sc: SceneId, w = world.current) {
     if (!w) return;
     const p = placeOf(sc);
@@ -419,6 +420,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
     switch (id) {
       case 'car': if (home || w.engine.state !== 'off') { sfx.tap(); w.toggleEngine(); } return;
       case 'couch': case 'tv': if (home) w.doAt('couch', 'tv'); break;
+      case 'lounge': if (w.placeId === 'garden' && presentIn('garden')) w.doAt('lounge', 'sit'); break;
       case 'desk': case 'monitor': case 'wallscreen': if (home) w.doAt('desk', 'type'); break;
       case 'bed': if (home) w.doAt('sleep', 'sleep'); break;
       case 'fridge': if (home) w.doAt('fridge', 'fridge'); break;
@@ -576,6 +578,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
 
   const tabs: { id: SceneId; icon: string; label: string }[] = [
     { id: 'home', icon: '🏠', label: tx('Home', 'בית') },
+    { id: 'garden', icon: '🌳', label: tx('Garden', 'גינה') },
     { id: 'work', icon: '🔧', label: workJob?.name?.slice(0, 10) || tx('Work', 'עבודה') },
     { id: 'bar', icon: '🍸', label: tx('Bar', 'בר') },
     { id: 'garage', icon: '🚗', label: tx('Garage', 'מוסך') },

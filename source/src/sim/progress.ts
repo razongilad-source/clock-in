@@ -3,7 +3,7 @@ import { dayKey, shiftDay, shiftMs } from '../time';
 import { dayDetail, monthSummary } from '../pay';
 import { overview } from '../profile';
 import { tx } from '../i18n';
-export type SceneId = 'home' | 'work' | 'bar' | 'garage';
+export type SceneId = 'home' | 'work' | 'bar' | 'garage' | 'garden';
 
 // Everything in the world comes from real data: hours give levels, money unlocks the room.
 const LEVELS = [0, 8, 20, 40, 70, 110, 160, 220, 300, 400, 520, 660, 820, 1000, 1200, 1450, 1750, 2100, 2500, 3000];

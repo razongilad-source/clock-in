@@ -11,6 +11,7 @@ import { House, buildHouse, D, TW, AW, GX, Spot, WALL } from './house';
 import { Human, HumanLook, Sources, loadPeople } from './human';
 import { EngineSound } from './engine';
 import { Place, buildWork, buildBar } from './places';
+import { buildGarden, GARDEN_SUN } from './garden';
 import { CanvasTex, IOS } from './core';
 import { pillowTop } from './bed';
 import { blob } from './tex';
@@ -18,7 +19,7 @@ import { Quilt, dentPillow, pillowGeometry } from './bed';
 import { Cat } from './pet';
 
 export type Activity = 'idle' | 'walk' | 'sit' | 'type' | 'sleep' | 'drive' | 'cook' | 'eat' | 'wardrobe' | 'fridge' | 'tv' | 'dance' | 'smoke' | 'drink' | 'work' | 'kneel' | 'shake';
-export type PlaceId = 'home' | 'work' | 'bar';
+export type PlaceId = 'home' | 'work' | 'bar' | 'garden';
 export type WorldEvent =
   | { type: 'item'; id: string }
   | { type: 'avatar' }
@@ -217,7 +218,7 @@ export class World3D {
   hourOverride: number | null = null;
   placeId: PlaceId = 'home';
   present = true; // is the avatar in this place right now
-  private places: Partial<Record<PlaceId, { root: THREE.Object3D; spots: Record<string, Spot>; width: number; nav: Nav; screens: CanvasTex[]; night: boolean }>> = {};
+  private places: Partial<Record<PlaceId, { root: THREE.Object3D; spots: Record<string, Spot>; width: number; nav: Nav; screens: CanvasTex[]; night: boolean; fog?: THREE.Fog; blocks?: Rect[] }>> = {};
   private width = TW;
   private screens: CanvasTex[] = [];
   private nextSwap = 0;
@@ -611,6 +612,16 @@ export class World3D {
     const hour = this.hourOverride ?? d.getHours() + d.getMinutes() / 60;
     let night = hour < 6 || hour >= 20 ? 1 : hour >= 18 ? (hour - 18) / 2 : hour < 7 ? 1 - (hour - 6) : 0;
     if (this.placeId === 'bar') night = 1;
+    if (this.placeId === 'garden') {
+      // the garden is always at golden hour: a low warm sun, a warm sky light, the grass's green bounced up
+      this.sun.intensity = 2.9; this.sun.color.set('#ffc07a');
+      this.hemi.intensity = 0.95; this.hemi.color.set('#ffdcb0'); this.hemi.groundColor.set('#6f8c4c');
+      this.fill.intensity = 0.3; this.fill.userData.base = 0.3;
+      this.night = 0;
+      for (const l of this.house.lamps) l.userData.target = 0;
+      return;
+    }
+    this.hemi.groundColor.set('#9c8fb5');
     if (this.placeId === 'work') night = 0;
     const dusk = hour >= 17 && hour < 20 ? 1 - Math.abs(hour - 18.5) / 1.5 : 0;
     this.sun.intensity = 2.6 * (1 - night * 0.75);
@@ -745,7 +756,7 @@ export class World3D {
   }
 
   doAt(spotName: string, act: Activity) {
-    const s = this.house.spots[spotName];
+    const s = (this.placeId === 'home' ? this.house.spots : this.places[this.placeId]?.spots ?? {})[spotName];
     if (!s) return;
     if (s.seat && s.pull && !s.seat.userData.out) {
       // a chair at a desk or table: go to its side, pull it out, then step in front of it
@@ -966,9 +977,10 @@ export class World3D {
   // ---------- places ----------
   setPlace(id: PlaceId, label = '', present = true) {
     if (!this.places[id]) {
-      const p: Place = id === 'work' ? buildWork(this.kit, label) : buildBar(this.kit, label);
-      p.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.Material).transparent) { m.castShadow = true; m.receiveShadow = true; } });
-      this.places[id] = { root: p.root, spots: p.spots, width: p.width, nav: new Nav(p.width, p.depth, p.blocks), screens: p.screens, night: p.night };
+      const p: Place & { fog?: THREE.Fog } = id === 'work' ? buildWork(this.kit, label) : id === 'garden' ? buildGarden(this.kit, label) : buildBar(this.kit, label);
+      // everything opaque casts and takes shadows, except what was marked not to cast (grass, small parts)
+      p.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.Material).transparent) { m.castShadow = !m.userData.noCast; m.receiveShadow = true; } });
+      this.places[id] = { root: p.root, spots: p.spots, width: p.width, nav: new Nav(p.width, p.depth, p.blocks), screens: p.screens, night: p.night, fog: p.fog, blocks: p.blocks };
     }
     const cur = this.places[this.placeId]!;
     const next = this.places[id]!;
@@ -977,6 +989,11 @@ export class World3D {
     if (id !== 'home') this.engine.stop();
     for (const l of this.headlights) l.visible = id === 'home';
     this.placeId = id;
+    this.scene.fog = next.fog ?? null; // the garden's haze; indoors none
+    this.roof = next.root.getObjectByName('pergola-roof') ?? null;
+    this.roofMats = [];
+    this.roof?.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if ((o as THREE.Mesh).isMesh && m && !this.roofMats.includes(m)) this.roofMats.push(m); });
+    this.roofA = 1;
     this.nav = next.nav;
     this.width = next.width;
     this.screens = next.screens;
@@ -989,6 +1006,7 @@ export class World3D {
     this.shadowBlob.visible = present;
     if (id === 'home') { r.position.set(4.3, 0, 3.4); r.rotation.y = 0; this.activity = 'idle'; this.avatar.play('Idle_Calm', 0); }
     else if (id === 'work') this.startShiftWork(true);
+    else if (id === 'garden') { r.position.set(7.5, 0, 3.1); r.rotation.y = 0; this.activity = 'idle'; this.avatar.play('Idle_Calm', 0); } // in the seating corner, so the phone's narrow view opens on it
     else this.startBar();
     this.camX = id === 'home' ? r.position.x : next.width / 2;
     this.applyTime();
@@ -1208,8 +1226,20 @@ export class World3D {
       }
       f.mesh.castShadow = !see;
     }
-    this.sun.position.set(cx - 5, 11, 9);
-    this.sun.target.position.set(cx, 0, 2);
+    // the pergola's roof fades while he is under it (its shadow stays)
+    if (this.roof) {
+      const A = this.roof.userData.area, p = this.avatar.root.position;
+      const under = this.avatar.root.visible && p.x > A.x0 && p.x < A.x1 && p.z > A.z0 && p.z < A.z1;
+      this.roofA += ((under ? 0.12 : 1) - this.roofA) * (1 - Math.exp(-dt * 6));
+      const see = this.roofA < 0.985;
+      for (const m of this.roofMats) {
+        if (m.transparent !== see) { m.transparent = see; m.needsUpdate = true; }
+        m.opacity = see ? this.roofA : 1;
+        m.depthWrite = !see;
+      }
+    }
+    if (this.placeId === 'garden') { this.sun.position.set(cx + GARDEN_SUN.x * 12, GARDEN_SUN.y * 12, 3 + GARDEN_SUN.z * 12); this.sun.target.position.set(cx, 0, 3); }
+    else { this.sun.position.set(cx - 5, 11, 9); this.sun.target.position.set(cx, 0, 2); }
     this.rim.position.set(cx + 2, 7, -8);
     this.rim.target.position.set(cx, 0.8, 3);
     if (Math.floor(this.t) !== Math.floor(this.t - dt) && Math.floor(this.t) % 30 === 0) this.applyTime();
@@ -1419,6 +1449,9 @@ export class World3D {
   private want = new THREE.Vector3();
   private wasAsleep = false;
   private night = 0;
+  private roof: THREE.Object3D | null = null;
+  private roofMats: THREE.Material[] = [];
+  private roofA = 1;
   private tvMix = 0;
   private tvBlue = new THREE.Color('#8fb6ff');
   private fillWhite = new THREE.Color('#dfe6ff');
