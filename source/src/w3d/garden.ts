@@ -200,26 +200,82 @@ export function buildGarden(_kit: Kit, _label: string): Place & { fog: THREE.Fog
   }
   root.add(scatter(blade, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, side: THREE.DoubleSide }), grass));
 
-  // ---- the back of the house: warm plaster, a tiled eave, the back door he comes out of, two windows
-  const plasterM = mat('#efdcc2', { rough: 0.9 });
+  // ---- the house: a real single-storey house, not a wall. A body 6.3 m deep, so from the field its side and corner
+  // show; a gabled roof of terracotta tiles with a fascia and a gutter; plaster with grain, a stone plinth and
+  // corner stones; the back door under a small tiled canopy with a step; shuttered windows; a solar water heater
+  // on the roof. It casts no shadow (the low sun is in front of it), and its parts are merged by material.
+  const HD = 6.3, HX0 = -0.2, HX1 = W + 0.2, HH = 3.0;
+  const plasterM = new THREE.MeshStandardMaterial({ map: plasterTexture(), roughness: 0.92 });
+  const tileM = new THREE.MeshStandardMaterial({ map: tileTexture(), roughness: 0.75 });
   const house = new THREE.Group();
-  house.add(box(W + 0.4, 3.0, 0.3, plasterM, { x: W / 2, z: -0.3 }));
-  house.add(box(W + 0.4, 0.28, 0.06, mat('#c9b398', { rough: 0.9 }), { x: W / 2, z: 0 })); // stone base
-  house.add(box(W + 0.8, 0.14, 0.7, mat('#b8553c', { rough: 0.7 }), { x: W / 2, y: 2.95, z: 0.05 })); // eave
-  const frameM = mat('#f6f1e8', { rough: 0.5 });
-  const doorX = 2.0;
-  house.add(box(1.12, 2.22, 0.07, frameM, { x: doorX, z: 0 }));
-  house.add(rbox(0.94, 2.1, 0.05, mat('#7b4b2e', { rough: 0.5 }), 0.01, { x: doorX, z: 0.04 }));
-  house.add(noShadow(sph(0.035, mat('#d9b25a', { rough: 0.3, metal: 0.8 }), { x: doorX + 0.36, y: 1.02, z: 0.1 }, 12, 8)));
-  house.add(noShadow(rbox(0.16, 0.24, 0.1, mat('#2f2a33', { rough: 0.5 }), 0.02, { x: doorX + 0.75, y: 1.9, z: 0.03 }))); // wall lamp
-  house.add(noShadow(sph(0.055, mat('#ffe2a6', { emissive: '#ffcf7a', ei: 1.4 }), { x: doorX + 0.75, y: 1.96, z: 0.12 }, 12, 8)));
-  const glass = mat('#a9c0d4', { rough: 0.12, emissive: '#ffd6a0', ei: 0.22 });
-  for (const [x, w] of [[4.7, 1.5], [8.2, 1.9]] as const) {
-    house.add(box(w + 0.12, 1.34, 0.06, frameM, { x, y: 0.94, z: 0 }));
-    house.add(box(w - 0.04, 1.18, 0.03, glass, { x, y: 1.02, z: 0.03 }));
-    house.add(box(0.04, 1.18, 0.05, frameM, { x, y: 1.02, z: 0.04 }));
-    house.add(box(w + 0.3, 0.05, 0.16, frameM, { x, y: 0.9, z: 0.06 })); // sill
+  // the body and the two gable ends
+  const body = new THREE.Mesh(new THREE.BoxGeometry(HX1 - HX0, HH, HD), plasterM);
+  body.position.set((HX0 + HX1) / 2, HH / 2, -HD / 2);
+  house.add(body);
+  const RIDGE = 4.45, EAVE = 2.95, FRONT = 0.55, BACK = -HD - 0.55, RZ = -HD / 2;
+  for (const x of [HX0, HX1]) {
+    const sh = new THREE.Shape();
+    sh.moveTo(0, HH); sh.lineTo(-HD, HH); sh.lineTo(RZ, RIDGE - 0.05); sh.lineTo(0, HH);
+    const g = new THREE.ShapeGeometry(sh);
+    g.rotateY(-Math.PI / 2); // shape x -> world z
+    const m = new THREE.Mesh(g, plasterM);
+    m.position.x = x;
+    m.material = plasterM;
+    (m.geometry as THREE.BufferGeometry).computeVertexNormals();
+    house.add(m);
+    const back = m.clone(); back.rotation.y = Math.PI; back.position.set(x, 0, -HD); house.add(back); // two-sided gable
   }
+  // the roof: two tiled slopes, 8 cm thick, overhanging 55 cm all round
+  for (const [z0, z1] of [[FRONT, RZ], [BACK, RZ]]) {
+    const len = Math.hypot(z1 - z0, RIDGE - EAVE), tilt = Math.atan2(RIDGE - EAVE, Math.abs(z1 - z0));
+    const slope = new THREE.Mesh(new THREE.BoxGeometry(HX1 - HX0 + 1.0, 0.08, len), tileM);
+    const uv = slope.geometry.getAttribute('uv') as THREE.BufferAttribute;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 13, uv.getY(i) * 4.2);
+    slope.position.set((HX0 + HX1) / 2, (EAVE + RIDGE) / 2 + 0.04, (z0 + z1) / 2);
+    slope.rotation.x = z0 > z1 ? tilt : -tilt; // the eave end down
+    house.add(slope);
+  }
+  house.add(cyl(0.09, 0.09, HX1 - HX0 + 1.0, mat('#a9462f', { rough: 0.7 }), { x: (HX0 + HX1) / 2, y: RIDGE + 0.04, z: RZ, rz: Math.PI / 2 }, 10)); // ridge cap
+  const white = mat('#f6f1e8', { rough: 0.5 });
+  house.add(box(HX1 - HX0 + 1.0, 0.2, 0.04, white, { x: (HX0 + HX1) / 2, y: EAVE - 0.17, z: FRONT })); // fascia
+  house.add(cyl(0.065, 0.065, HX1 - HX0 + 1.0, mat('#d9d6cf', { rough: 0.4, metal: 0.3 }), { x: (HX0 + HX1) / 2, y: EAVE - 0.12, z: FRONT + 0.07, rz: Math.PI / 2 }, 10)); // gutter
+  house.add(cyl(0.045, 0.045, EAVE - 0.1, mat('#d9d6cf', { rough: 0.4, metal: 0.3 }), { x: HX1 - 0.12, z: 0.07 }, 10)); // downpipe
+  // plinth and corner stones
+  const stone = mat('#bfa98b', { rough: 0.9 });
+  house.add(box(HX1 - HX0 + 0.04, 0.42, 0.05, stone, { x: (HX0 + HX1) / 2, z: 0.0 }));
+  house.add(box(0.05, 0.42, HD, stone, { x: HX1 + 0.005, z: -HD / 2 }));
+  const quoin = mat('#e6d3b6', { rough: 0.9 });
+  for (const x of [HX0 + 0.12, HX1 - 0.12]) for (let i = 0; i < 9; i++) house.add(box(i % 2 ? 0.24 : 0.36, 0.26, 0.04, quoin, { x: x + (x > W / 2 ? -1 : 1) * (i % 2 ? 0 : 0.06), y: 0.45 + i * 0.28, z: 0.012 }));
+  // the back door: frame, door, handle, step, a small tiled canopy on two brackets, a wall lamp
+  const doorX = 2.0;
+  house.add(box(1.12, 2.22, 0.07, white, { x: doorX, z: 0 }));
+  house.add(rbox(0.94, 2.1, 0.05, mat('#7b4b2e', { rough: 0.5 }), 0.01, { x: doorX, z: 0.04 }));
+  for (const y of [0.55, 1.45]) house.add(box(0.7, 0.03, 0.015, mat('#6a3f26', { rough: 0.5 }), { x: doorX, y, z: 0.07 })); // panels
+  house.add(noShadow(sph(0.035, mat('#d9b25a', { rough: 0.3, metal: 0.8 }), { x: doorX + 0.36, y: 1.02, z: 0.1 }, 12, 8)));
+  house.add(box(1.4, 0.14, 0.34, stone, { x: doorX, z: 0.17 })); // step
+  const canopy = box(1.55, 0.06, 0.62, tileM, { x: doorX, y: 2.42, z: 0.3, rx: 0.22 });
+  house.add(canopy);
+  for (const s of [-1, 1]) house.add(box(0.05, 0.05, 0.5, white, { x: doorX + s * 0.66, y: 2.3, z: 0.25, rx: -0.6 }));
+  house.add(noShadow(rbox(0.16, 0.24, 0.1, mat('#2f2a33', { rough: 0.5 }), 0.02, { x: doorX + 0.85, y: 1.9, z: 0.03 }))); // wall lamp
+  house.add(noShadow(sph(0.055, mat('#ffe2a6', { emissive: '#ffcf7a', ei: 1.4 }), { x: doorX + 0.85, y: 1.96, z: 0.12 }, 12, 8)));
+  // windows with green shutters, sills and a little warm light inside
+  const glass = mat('#a9c0d4', { rough: 0.12, emissive: '#ffd6a0', ei: 0.22 });
+  const shutterM = new THREE.MeshStandardMaterial({ map: slatTexture(), roughness: 0.7 });
+  for (const [x, w] of [[4.7, 1.5], [8.2, 1.9]] as const) {
+    house.add(box(w + 0.12, 1.34, 0.06, white, { x, y: 0.94, z: 0 }));
+    house.add(box(w - 0.04, 1.18, 0.03, glass, { x, y: 1.02, z: 0.03 }));
+    house.add(box(0.04, 1.18, 0.05, white, { x, y: 1.02, z: 0.04 }));
+    house.add(box(w + 0.3, 0.05, 0.16, white, { x, y: 0.9, z: 0.06 })); // sill
+    for (const s of [-1, 1]) house.add(box(w / 2, 1.34, 0.035, shutterM, { x: x + s * (w / 2 + 0.06 + w / 4), y: 0.94, z: 0.02 }));
+  }
+  // a solar water heater on the front slope, near the right end: a tilted collector and the white tank above it
+  const tPos = (t: number) => ({ z: FRONT + (RZ - FRONT) * t, y: EAVE + (RIDGE - EAVE) * t + 0.08 });
+  const tilt = Math.atan2(RIDGE - EAVE, FRONT - RZ);
+  const p1 = tPos(0.42), p2 = tPos(0.74);
+  house.add(box(1.0, 0.05, 1.5, mat('#24324f', { rough: 0.2, metal: 0.4 }), { x: 10.3, y: p1.y, z: p1.z, rx: tilt + 0.35 }));
+  house.add(box(0.04, 0.5, 0.04, white, { x: 9.85, y: p1.y, z: p1.z - 0.5 }));
+  house.add(box(0.04, 0.5, 0.04, white, { x: 10.75, y: p1.y, z: p1.z - 0.5 }));
+  house.add(cyl(0.27, 0.27, 1.15, white, { x: 10.3, y: p2.y + 0.3, z: p2.z, rz: Math.PI / 2 }, 16));
   mergeStatic(house);
   house.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = false; o.userData.noCast = true; } }); // the sun is in front of it
   root.add(house);
@@ -444,6 +500,56 @@ function mergeGeos(gs: THREE.BufferGeometry[]) {
   g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   g.setIndex(idx);
   return g;
+}
+
+function plasterTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  if (g) {
+    g.fillStyle = '#efdcc2'; g.fillRect(0, 0, 128, 128);
+    const r = rng(3);
+    for (let i = 0; i < 900; i++) { g.fillStyle = r() < 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(150,110,70,0.07)'; g.fillRect(r() * 128, r() * 128, 1 + r() * 3, 1 + r() * 3); }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(5, 1.3);
+  return t;
+}
+// rows of round terracotta tiles: each tile lit on top and shaded below, rows offset by half a tile
+function tileTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 64;
+  const g = c.getContext('2d');
+  if (g) {
+    g.fillStyle = '#9e3f2a'; g.fillRect(0, 0, 128, 64);
+    for (let row = 0; row < 2; row++) for (let i = -1; i < 5; i++) {
+      const x = i * 32 + (row ? 16 : 0), y = row * 32;
+      const gr = g.createLinearGradient(x, 0, x + 32, 0);
+      gr.addColorStop(0, '#a8452e'); gr.addColorStop(0.45, '#d46b47'); gr.addColorStop(1, '#963b27');
+      g.fillStyle = gr; g.fillRect(x + 1, y, 30, 29);
+      g.fillStyle = 'rgba(60,20,10,0.35)'; g.fillRect(x + 1, y + 27, 30, 3);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+// louvred shutters, sage green
+function slatTexture() {
+  const c = document.createElement('canvas');
+  c.width = 32; c.height = 64;
+  const g = c.getContext('2d');
+  if (g) {
+    g.fillStyle = '#7f9e88'; g.fillRect(0, 0, 32, 64);
+    for (let y = 2; y < 64; y += 5) { g.fillStyle = '#5f7d69'; g.fillRect(2, y + 3, 28, 1.5); g.fillStyle = '#93b29c'; g.fillRect(2, y, 28, 1); }
+    g.fillStyle = '#6c8a75'; g.fillRect(0, 0, 2, 64); g.fillRect(30, 0, 2, 64);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
 }
 
 function rugTexture() {
