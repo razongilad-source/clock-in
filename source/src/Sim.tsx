@@ -22,7 +22,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d11';
+const BUILD = '3d12';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];

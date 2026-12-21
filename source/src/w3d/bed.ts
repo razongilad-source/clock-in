@@ -121,6 +121,8 @@ export class Quilt {
     this.dirty = true;
   }
 
+  /** the quilt's surface height at a world point over the bed */
+  heightAt(x: number, z: number) { return this.height(x, z); }
   private height(x: number, z: number) {
     const { x0, z0, top } = this.b;
     let h = top + TH;
@@ -192,11 +194,46 @@ export class Quilt {
   }
 }
 
-// The pillow under his head gives way: vertices near the head sink with a smooth falloff (and spring back).
-export function dentPillow(p: THREE.Mesh, headWorld: THREE.Vector3 | null, depth = 0.045, radius = 0.2) {
+// A soft pillow: two fabric panels sewn together at the edge, the top one puffed up (thickest in the middle,
+// thinning to the seam and its corner "ears"), the bottom one lying flat on the sheet. A real grid of vertices
+// across the top, so a head can press a dent into it. w x d footprint; the mesh's origin sits `lift` above the
+// sheet (the old pillow's placement), so it drops in where the old one was. One mesh, one material.
+export function pillowGeometry(w = 0.66, d = 0.42, thick = 0.105, seam = 0.016, lift = 0.026, nu = 26, nv = 18) {
+  const pos: number[] = [], idx: number[] = [], dentK: number[] = [];
+  const g = (t: number) => Math.sqrt(Math.max(0, 1 - t * t * t * t)); // flat-ish middle, falling to the seam
+  const yb = -lift; // the sheet
+  for (const top of [true, false]) {
+    const base = pos.length / 3;
+    for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+      // cosine spacing: more rows near the seam, where the shape turns
+      const u = -Math.cos((Math.PI * i) / nu), v = -Math.cos((Math.PI * j) / nv);
+      const h = g(u) * g(v);
+      const y = top ? yb + seam / 2 + (thick - seam / 2) * h : yb + seam / 2 - (seam / 2) * Math.min(1, h * 4);
+      pos.push((u * w) / 2, y, (v * d) / 2);
+      dentK.push(top ? 1 : 0);
+    }
+    for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+      const a = base + j * (nu + 1) + i, b = a + 1, c = a + nu + 1, e = c + 1;
+      if (top) idx.push(a, c, b, b, c, e); else idx.push(a, b, c, b, e, c);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  geo.userData.rest = Float32Array.from(pos);
+  geo.userData.dentK = Float32Array.from(dentK);
+  geo.userData.fine = true;
+  return geo;
+}
+
+// The pillow under his head gives way: the top panel sinks around the head with a smooth falloff (and springs
+// back with null). depth: how far the middle of the dent goes down; radius: about a head's width.
+export function dentPillow(p: THREE.Mesh, headWorld: THREE.Vector3 | null, depth = 0.03, radius = 0.13) {
   const geo = p.geometry as THREE.BufferGeometry;
   const rest = geo.userData.rest as Float32Array | undefined;
   if (!rest) return;
+  const dk = geo.userData.dentK as Float32Array | undefined;
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const arr = pos.array as Float32Array;
   if (!headWorld) { arr.set(rest); }
@@ -206,11 +243,25 @@ export function dentPillow(p: THREE.Mesh, headWorld: THREE.Vector3 | null, depth
       const x = rest[i * 3], y = rest[i * 3 + 1], z = rest[i * 3 + 2];
       const d = Math.hypot(x - local.x, z - local.z) / radius;
       const f = d < 1 ? (1 - d * d) * (1 - d * d) : 0;
-      // the top sinks most; the underside stays on the sheet
-      const k = THREE.MathUtils.clamp((y + 0.04) / 0.12, 0, 1);
+      // the top sinks; the underside stays on the sheet
+      const k = dk ? dk[i] : THREE.MathUtils.clamp((y + 0.04) / 0.12, 0, 1);
       arr[i * 3] = x; arr[i * 3 + 1] = y - depth * f * k; arr[i * 3 + 2] = z;
     }
   }
   pos.needsUpdate = true;
   geo.computeVertexNormals();
+}
+
+/** the height of a pillow's top (world y) right above a world point, in its rest shape or as it is now */
+export function pillowTop(p: THREE.Mesh, x: number, z: number, rest = false) {
+  const geo = p.geometry as THREE.BufferGeometry, pos = geo.attributes.position as THREE.BufferAttribute;
+  const src = rest ? (geo.userData.rest as Float32Array) : (pos.array as Float32Array);
+  const ray = new THREE.Raycaster(new THREE.Vector3(x, 5, z), new THREE.Vector3(0, -1, 0));
+  const tmp = new THREE.Mesh(new THREE.BufferGeometry(), p.material);
+  tmp.geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(src), 3));
+  tmp.geometry.setIndex(geo.index);
+  tmp.matrixWorld.copy(p.matrixWorld);
+  const h = ray.intersectObject(tmp, false)[0];
+  tmp.geometry.dispose();
+  return h ? h.point.y : null;
 }

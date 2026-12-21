@@ -12,8 +12,9 @@ import { Human, HumanLook, Sources, loadPeople } from './human';
 import { EngineSound } from './engine';
 import { Place, buildWork, buildBar } from './places';
 import { CanvasTex, IOS } from './core';
+import { pillowTop } from './bed';
 import { blob } from './tex';
-import { Quilt, dentPillow } from './bed';
+import { Quilt, dentPillow, pillowGeometry } from './bed';
 import { Cat } from './pet';
 
 export type Activity = 'idle' | 'walk' | 'sit' | 'type' | 'sleep' | 'drive' | 'cook' | 'eat' | 'wardrobe' | 'fridge' | 'tv' | 'dance' | 'smoke' | 'drink' | 'work' | 'kneel' | 'shake';
@@ -324,22 +325,61 @@ export class World3D {
         this.after(0.9, () => {
           if (this.activity !== 'sleep' || !this.avatar.lying) return;
           this.quilt.drape(this.skinPoints());
-          this.quilt.setTop(this.house.spots.sleep.z + 0.56, 0.035);
-          const head = this.avatar.bones.get('Head');
-          head?.updateWorldMatrix(true, false);
-          if (head) dentPillow(this.house.bed.pillows[1], head.getWorldPosition(new THREE.Vector3()), 0.05);
+          this.quilt.setTop(this.quiltLine(), 0.035);
         });
       },
     };
   }
+  // where the quilt's top edge goes: across his chest, halfway between the armpits and the lowest ribs (measured on
+  // his lying body: the armpit ~9 cm below the shoulder joint, the lowest rib ~30% of the way from spine_02 to spine_01)
+  private quiltLine() {
+    const b = (n: string) => { const o = this.avatar.bones.get(n); return o ? o.getWorldPosition(new THREE.Vector3()) : null; };
+    this.avatar.root.updateMatrixWorld(true);
+    const ul = b('upperarm_l'), ur = b('upperarm_r'), s2 = b('spine_02'), s1 = b('spine_01');
+    if (!ul || !ur || !s2 || !s1) return this.house.spots.sleep.z + 0.4;
+    const armpit = (ul.z + ur.z) / 2 + 0.09, rib = s2.z + (s1.z - s2.z) * 0.3;
+    return (armpit + rib) / 2;
+  }
+  // the head on the pillow: the dent eases in under the lowest point of his head, as deep as it takes to touch (2-4 cm)
+  private dent = { at: new THREE.Vector3(), d: 0, cur: 0, t: 0, idx: null as number[] | null };
+  private headContact(out: THREE.Vector3) {
+    const m = this.avatar.body, D = this.dent;
+    if (!D.idx) {
+      const si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight, hb = m.skeleton.bones.findIndex((x) => x.name === 'Head');
+      D.idx = [];
+      for (let i = 0; i < si.count; i++) { let bi = 0, bw = 0; for (let k = 0; k < 4; k++) { const wk = sw.getComponent(i, k); if (wk > bw) { bw = wk; bi = si.getComponent(i, k); } } if (bi === hb) D.idx.push(i); }
+    }
+    m.updateMatrixWorld(true); m.skeleton.update();
+    const v = new THREE.Vector3();
+    out.set(0, 9, 0);
+    for (const i of D.idx) { m.getVertexPosition(i, v); v.applyMatrix4(m.matrixWorld); if (v.y < out.y) out.copy(v); }
+    return out.y < 9;
+  }
+  private stepDent(dt: number, lying: boolean) {
+    const D = this.dent, P = this.house.bed.pillows[1];
+    D.t -= dt;
+    // while he settles (the head turns as he falls asleep) look again now and then; then leave the pillow alone
+    if (lying && this.avatar.asleep < 0.985 && D.t <= 0) {
+      D.t = 0.25;
+      const c = new THREE.Vector3();
+      if (this.headContact(c)) {
+        dentPillow(P, null);
+        const top = pillowTop(P, c.x, c.z, true);
+        if (top !== null) { D.at.copy(c); D.d = THREE.MathUtils.clamp(top - c.y, 0.02, 0.04); }
+      }
+    }
+    if (!lying) D.d = 0;
+    if (Math.abs(D.d - D.cur) < 0.0004) { if (D.cur !== D.d) { D.cur = D.d; D.d > 0 ? dentPillow(P, D.at, D.cur) : dentPillow(P, null); } return; }
+    D.cur += (D.d - D.cur) * (1 - Math.exp(-dt * 4));
+    dentPillow(P, D.at, D.cur);
+  }
   private getUp(): number {
     const lying = this.avatar.lying || this.bedMove !== null;
     this.quilt.setTop(1.72, 0.07);
-    if (!lying) { this.activity = 'sit'; return this.stand(); }
+    if (!lying) { this.activity = 'sit'; this.avatar.putOnShoes(); return this.stand(); }
     this.after(0.45, () => {
       this.avatar.lying = false;
-      dentPillow(this.house.bed.pillows[1], null);
-      this.bedMove = { t: 0, dur: 2.0, dir: -1, then: () => { this.quilt.drape(null); this.activity = 'sit'; this.stand(); } };
+      this.bedMove = { t: 0, dur: 2.0, dir: -1, then: () => { this.quilt.drape(null); this.avatar.putOnShoes(); this.activity = 'sit'; this.stand(); } };
     });
     this.activity = 'sleep';
     this.busyUntil = this.t + 0.45 + 2.0 + 1.4;
@@ -454,6 +494,16 @@ export class World3D {
     this.nav = new Nav(TW, D, this.house.blocks, [{ x0: AW, x1: GX, z0: -1, z1: dz - 0.42 }, { x0: AW, x1: GX, z0: dz + 0.42, z1: D + 1 }]);
     this.places.home = { root: this.house.root, spots: this.house.spots, width: TW, nav: this.nav, screens: [this.house.tv, this.house.monitor, this.house.wallscreen], night: false };
     this.house.root.traverse((o) => { if (o.name === 'fish') this.fish.push(o); });
+    // soft pillows the head can sink into (the rounded box had no vertices across its top: a flat slab that could
+    // not dent). Skipped once house.ts builds them this way itself (geometry.userData.fine).
+    for (const p of this.house.bed.pillows) if (!p.geometry.userData.fine) { p.geometry.dispose(); p.geometry = pillowGeometry(); }
+    // where the screens are (for his gaze): the meshes showing the TV's and the monitor's pictures
+    this.house.root.updateMatrixWorld(true);
+    this.house.root.traverse((o) => {
+      const m = o as THREE.Mesh, mt = m.material as THREE.MeshStandardMaterial | undefined;
+      if (!m.isMesh || !mt) return;
+      for (const [tex, out] of [[this.house.tv.tex, this.gz.tv], [this.house.monitor.tex, this.gz.mon]] as const) if (mt.map === tex || mt.emissiveMap === tex) new THREE.Box3().setFromObject(m).getCenter(out);
+    });
     this.quilt = new Quilt(this.house.bed, 0.66);
     this.quilt.mesh.userData.id = 'bed';
     this.house.root.add(this.quilt.mesh);
@@ -597,13 +647,95 @@ export class World3D {
     if (this.bedMove) { this.after(this.bedMove.dur - this.bedMove.t + 0.1, () => this.walkTo(x, z, then)); return; }
     if (this.t < this.busyUntil) { this.after(this.busyUntil - this.t, () => this.walkTo(x, z, then)); return; }
     this.settle = null;
+    const was = this.activity;
     this.leaveActivity();
     const p = this.avatar.root.position;
     this.path = this.nav.path(p.x, p.z, x, z);
     this.goal = then;
     this.activity = 'walk';
-    const a = this.avatar.play('Walk_Loop', 0.25);
-    if (a) a.timeScale = 0.92;
+    // the walk clip starts in stepWalk once he really moves (after a turn on the spot, if one is needed)
+    if (was !== 'walk') { this.walkV = 0; this.turn = null; }
+  }
+
+  // ---- walking: calm speed, feet matched to the ground, sharp turns stepped on the spot ----
+  private static CRUISE = 1.0; // m/s, a calm walk
+  private static TURN_MIN = THREE.MathUtils.degToRad(100); // sharper than this: stop and step round
+  private static TURN_START = THREE.MathUtils.degToRad(35); // setting off from standing: step round first beyond this
+  private turn: { y0: number; y1: number; t: number; dur: number; then: (() => void) | null } | null = null;
+  private startTurn(yaw1: number, then: (() => void) | null = null) {
+    const r = this.avatar.root, d = Math.atan2(Math.sin(yaw1 - r.rotation.y), Math.cos(yaw1 - r.rotation.y));
+    const dur = THREE.MathUtils.clamp(0.36 + 0.17 * Math.abs(d), 0.5, 0.9);
+    this.turn = { y0: r.rotation.y, y1: r.rotation.y + d, t: 0, dur, then };
+    this.walkV = 0;
+    if (this.avatar.current?.getClip().name !== 'Idle_Calm') this.avatar.play('Idle_Calm', 0.3);
+    this.avatar.footOn = 1; this.avatar.footHold = true;
+    this.avatar.turnSteps(r.rotation.y + d, dur);
+  }
+  // the heading the activity at the end of the walk turns him to (so he turns by stepping, not by spinning in place)
+  private arrivalFace(g: { spot: Spot; act: Activity; stage?: 'beside' | 'front' }) {
+    const r = this.avatar.root.position, s = g.spot;
+    if (g.stage === 'beside' && s.seat) return Math.atan2(s.seat.position.x - r.x, s.seat.position.z - r.z);
+    switch (g.act) {
+      case 'sit': case 'tv': case 'eat': case 'type': case 'cook': case 'smoke': case 'wardrobe': case 'fridge': return (s.face * Math.PI) / 180;
+      case 'sleep': return Math.PI / 2;
+      case 'drive': return 0;
+      default: return null;
+    }
+  }
+  private endWalk() {
+    this.walkV = 0;
+    const g = this.goal, r = this.avatar.root;
+    const f = g ? this.arrivalFace(g) : null;
+    if (f !== null && Math.abs(Math.atan2(Math.sin(f - r.rotation.y), Math.cos(f - r.rotation.y))) > 0.35) { this.startTurn(f, () => this.arrive()); return; }
+    this.arrive();
+  }
+  private stepWalk(dt: number) {
+    const r = this.avatar.root, av = this.avatar;
+    if (this.turn) {
+      const T = this.turn;
+      T.t += dt;
+      const x = Math.min(1, T.t / T.dur), e = x * x * (3 - 2 * x);
+      r.rotation.y = T.y0 + (T.y1 - T.y0) * e;
+      this.walkV = 0;
+      if (x >= 1) { this.turn = null; r.rotation.y = Math.atan2(Math.sin(T.y1), Math.cos(T.y1)); if (T.then) T.then(); }
+      return;
+    }
+    const tgt = this.path[0];
+    if (!tgt) { this.endWalk(); return; }
+    const dx = tgt.x - r.position.x, dz = tgt.y - r.position.z, dist = Math.hypot(dx, dz);
+    const last = this.path.length === 1;
+    if (dist < (last ? 0.004 : 0.06)) { this.path.shift(); if (!this.path.length) this.endWalk(); return; }
+    const want = Math.atan2(dx, dz);
+    const d = Math.atan2(Math.sin(want - r.rotation.y), Math.cos(want - r.rotation.y));
+    // a sharp corner, or setting off in another direction than he faces: stop and step round on the spot
+    const setOff = av.current !== av.actions.get('Walk_Loop');
+    if (Math.abs(d) > (setOff ? World3D.TURN_START : World3D.TURN_MIN) && this.walkV < 0.35) { this.startTurn(want); return; }
+    // setting off: first finish placing a foot that is mid-step
+    if (setOff && av.stepping()) return;
+    // distance to where he has to stop: the end of the path, or a corner too sharp to walk round
+    let stopD = dist, px = tgt.x, pz = tgt.y, hx = dx / dist, hz = dz / dist;
+    for (let i = 1; i < this.path.length; i++) {
+      const q = this.path[i], sx = q.x - px, sz = q.y - pz, l = Math.hypot(sx, sz);
+      if (l < 1e-3) continue;
+      if ((sx * hx + sz * hz) / l < Math.cos(World3D.TURN_MIN)) break;
+      stopD += l; px = q.x; pz = q.y; hx = sx / l; hz = sz / l;
+    }
+    if (dist > 0.12) r.rotation.y += d * (1 - Math.exp(-dt * 9));
+    // speed: ease in, brake smoothly toward the stop (about 0.55 m/s² near the end), and slow right down while he
+    // is not yet facing the way he goes (walking sideways at speed drags the planted foot out from under him)
+    const bend = Math.abs(d) > World3D.TURN_MIN ? 0 : Math.max(0.15, 1 - Math.max(0, Math.abs(d) - 0.1) / 0.5);
+    const vMax = World3D.CRUISE * bend * THREE.MathUtils.clamp(Math.sqrt(stopD / 0.9), 0.3, 1);
+    this.walkV += (vMax - this.walkV) * (1 - Math.exp(-dt * 5));
+    const k = Math.min(1, (this.walkV * dt) / dist);
+    r.position.x += dx * k;
+    r.position.z += dz * k;
+    // the walk clip plays exactly as fast as he moves, so the planted foot does not skate
+    let wa = av.actions.get('Walk_Loop');
+    if (av.current !== wa) {
+      wa = av.play('Walk_Loop', 0.3);
+      if (wa) wa.time = 0.4; // start from the passing pose: one foot under him, the other about to swing
+    }
+    if (wa) wa.timeScale = Math.max(0.15, this.walkV / av.walkSpeed);
   }
 
   doAt(spotName: string, act: Activity) {
@@ -647,8 +779,10 @@ export class World3D {
       this.bedMove = null;
       this.quilt.drape(null);
       this.quilt.setTop(1.72, 0.07);
+      this.dent.d = this.dent.cur = 0;
       dentPillow(this.house.bed.pillows[1], null);
     }
+    this.avatar.putOnShoes();
     this.armMode = 'none';
     r.rotation.set(0, r.rotation.y, 0);
     r.position.y = 0;
@@ -706,6 +840,13 @@ export class World3D {
         const d = enter ? enter.getClip().duration : 1;
         this.quilt.setTop(1.72, 0.07);
         this.after(Math.max(0.1, d - 0.15), () => { if (this.activity === 'sleep') this.avatar.play('Sitting_Idle_Loop', 0.3); });
+        // sitting on the edge, feet on the floor: out of the shoes, which stay paired where his feet were
+        this.after(d + 0.3, () => {
+          if (this.activity !== 'sleep' || this.avatar.lying || this.bedMove) return;
+          const pair = this.avatar.takeOffShoes(this.scene);
+          // standing clear of the bed (a heel tucked right under the frame reads as lost): at least 21 cm out
+          if (pair) { const bb = new THREE.Box3().setFromObject(pair); pair.position.x += Math.max(0, this.house.bed.x1 + 0.21 - bb.min.x); }
+        });
         this.after(d + 0.6, () => { if (this.activity === 'sleep' && !this.avatar.lying && !this.bedMove) this.lieDown(); });
         break;
       }
@@ -915,30 +1056,8 @@ export class World3D {
     if (this.timers.length) { const due = this.timers.filter((x) => x.at <= this.t); this.timers = this.timers.filter((x) => x.at > this.t); due.forEach((x) => x.fn()); }
     const r = this.avatar.root;
     // walk the path
-    if (this.activity === 'walk') {
-      const tgt = this.path[0];
-      if (!tgt) this.arrive();
-      else {
-        const dx = tgt.x - r.position.x, dz = tgt.y - r.position.z, dist = Math.hypot(dx, dz);
-        if (dist < 0.05) this.path.shift();
-        else {
-          const want = Math.atan2(dx, dz);
-          let d = want - r.rotation.y;
-          d = Math.atan2(Math.sin(d), Math.cos(d));
-          r.rotation.y += d * (1 - Math.exp(-dt * 9));
-          // speed: slow while turning sharply, ease in at the start and out at the end
-          const last = this.path.length === 1;
-          const vMax = 1.2 * (Math.abs(d) > 1.1 ? 0.15 : Math.abs(d) > 0.6 ? 0.55 : 1) * (last ? Math.max(0.35, Math.min(1, dist / 0.5)) : 1);
-          this.walkV += (vMax - this.walkV) * (1 - Math.exp(-dt * 5));
-          const k = Math.min(1, (this.walkV * dt) / dist);
-          r.position.x += dx * k;
-          r.position.z += dz * k;
-          const wa = this.avatar.actions.get('Walk_Loop');
-          if (wa) wa.timeScale = 0.92 * Math.max(0.45, this.walkV / 1.2);
-        }
-      }
-    }
-    if (this.activity !== 'walk') this.walkV = 0;
+    if (this.activity === 'walk') this.stepWalk(dt);
+    if (this.activity !== 'walk') { this.walkV = 0; this.turn = null; }
     if (this.settle) {
       const st = this.settle;
       st.t += dt;
@@ -980,6 +1099,15 @@ export class World3D {
     if (Math.floor(this.t * 2) !== Math.floor((this.t - dt) * 2)) this.onScreens?.(this.screens, this.placeId, this.t);
     this.fish.forEach((f, i) => { f.position.x = Math.sin(this.t * 0.6 + i * 1.7) * 0.22; f.rotation.y = Math.cos(this.t * 0.6 + i * 1.7) > 0 ? 0 : Math.PI; });
     this.stepFurniture(dt);
+    // feet: planted and held while he walks or stands on the floor in the calm idle; let go for seats, the bed,
+    // the car, and any clip or glide that moves the feet itself
+    {
+      const av = this.avatar, clip = av.current?.getClip().name;
+      const glide = this.settle && Math.hypot(this.settle.tx - this.settle.fx, this.settle.tz - this.settle.fz) > 0.05;
+      av.footOn = r.visible && !av.lying && !this.bedMove && r.position.y === 0 && !glide && (this.activity === 'walk' || clip === 'Idle_Calm') ? 1 : 0;
+      av.footHold = clip === 'Idle_Calm';
+    }
+    this.avatar.gazeAt = this.gazeTarget(dt);
     this.avatar.update(dt);
     this.shadowBlob.position.set(r.position.x, 0.012, r.position.z);
     this.shadowBlob.visible = r.visible && this.activity !== 'sleep';
@@ -1172,19 +1300,24 @@ export class World3D {
     // in bed: the head sinks into the pillow, the right hand rests on his belly and the left on the sheet
     const k = 1 - Math.exp(-dt * 3);
     const lying = a.lying && this.activity === 'sleep';
+    // shoes are only ever off for bed
+    if (!a.shoesWorn && this.activity !== 'sleep') a.putOnShoes();
+    this.stepDent(dt, lying);
     a.pillow += ((lying ? 0.62 : 0) - a.pillow) * k;
     a.asleep += ((lying ? 1 : 0) - a.asleep) * (1 - Math.exp(-dt * (lying ? 0.6 : 3)));
     const ease = 1 - Math.exp(-dt * 7); // hands glide between targets (keyboard to mouse, belly to sheet), never jump
     for (const side of ['l', 'r'] as const) {
       const A = a.arms[side];
+      A.surf = null;
       if (lying) {
         const p = a.bones.get('pelvis');
         if (p) {
           const P = p.getWorldPosition(new THREE.Vector3());
           if (side === 'r') { this.want.set(P.x - 0.07, P.y + 0.15, P.z - 0.1); A.pole.set(-1, -0.6, 0.2); A.lay = -0.12; }
-          else { this.want.set(P.x + 0.3, this.house.bed.top + 0.03, P.z); A.pole.set(1, 0.15, -0.4); A.lay = -0.05; }
+          else { this.want.set(P.x + 0.3, this.house.bed.top + 0.035, P.z); A.pole.set(1, 0.15, -0.4); A.lay = 0; }
           A.at.lerp(this.want, A.w < 0.05 ? 1 : ease);
           A.keep = 'arm'; A.handQ = null;
+          A.surf = side === 'l' ? this.house.bed.top : null; // the left hand lies on the sheet: fingers out, not into it
         }
       }
       let want = lying ? 1 : 0;
@@ -1227,6 +1360,36 @@ export class World3D {
       if (t >= cyc) { this.biteT = 0; this.bites++; }
       if (this.bites >= 4) { this.setProp(null); this.armMode = 'none'; this.after(2.5, () => { if (this.activity === 'eat') this.stand(); }); }
     }
+  }
+  // ---- where he looks (C2, gaze only): at what he is doing, and at Mitzi when she moves near him ----
+  private gz = { tv: new THREE.Vector3(5.4, 1.5, 0.1), mon: new THREE.Vector3(7.9, 1.05, 0.3), pt: new THREE.Vector3(), cat: new THREE.Vector3(), catLast: new THREE.Vector3(), catV: 0, catUntil: -1, catNext: 0 };
+  private gazeTarget(dt: number): THREE.Vector3 | null {
+    const G = this.gz, r = this.avatar.root, act = this.activity;
+    if (!r.visible || this.placeId !== 'home' || this.bedMove || this.avatar.lying) { G.catUntil = -1; return null; }
+    // Mitzi's head, and how fast she is going (eased)
+    this.cat.root.getWorldPosition(G.cat); G.cat.y += 0.24;
+    if (dt > 0) G.catV += (G.cat.distanceTo(G.catLast) / dt - G.catV) * (1 - Math.exp(-dt / 0.2));
+    G.catLast.copy(G.cat);
+    // what he is doing
+    let task: THREE.Vector3 | null = null;
+    if (act === 'tv') task = G.tv;
+    else if (act === 'type' && this.armMode === 'type') task = G.mon;
+    else if (act === 'cook' && this.armMode === 'cook') task = this.house.stove.pan.getWorldPosition(G.pt);
+    else if (act === 'eat' && this.armMode === 'eat') { const P = this.house.spots.plate; task = G.pt.set(P.x, P.y ?? 0.78, P.z); }
+    // Mitzi: within 2 m and moving, while he is standing about or sitting; a glance holds 1.5-4 s, then at least
+    // 1.5 s back on what he was doing
+    // (standing: only in the calm idle, never while a clip moves him, like getting up from a chair)
+    const clip = this.avatar.current?.getClip().name;
+    const calm = (act === 'idle' && clip === 'Idle_Calm') || act === 'sit' || act === 'tv' || act === 'drink';
+    // ...and only where he can see her by turning his head (not behind him)
+    const inView = Math.abs(Math.atan2(Math.sin(Math.atan2(G.cat.x - r.position.x, G.cat.z - r.position.z) - r.rotation.y), Math.cos(Math.atan2(G.cat.x - r.position.x, G.cat.z - r.position.z) - r.rotation.y))) < THREE.MathUtils.degToRad(75);
+    const near = inView && Math.hypot(G.cat.x - r.position.x, G.cat.z - r.position.z) < 2;
+    if (G.catUntil < 0 && calm && near && G.catV > 0.15 && this.t >= G.catNext && this.cat.root.visible) G.catUntil = this.t + 1.5 + Math.random() * 2.5;
+    if (G.catUntil >= 0) {
+      if (this.t < G.catUntil && calm && Math.hypot(G.cat.x - r.position.x, G.cat.z - r.position.z) < 2.6) return G.cat;
+      G.catNext = this.t + 1.5; G.catUntil = -1;
+    }
+    return task;
   }
   private armMode: 'none' | 'type' | 'eat' | 'cook' = 'none';
   private want = new THREE.Vector3();
