@@ -135,6 +135,7 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
     nb[a].add(b).add(c); nb[b].add(a).add(c); nb[c].add(a).add(b);
   }
   const iters = g === 'shoe' ? 6 : g === 'bottom' ? 3 : 8;
+  const P0 = P.slice();
   for (let it = 0; it < iters; it++) {
     const Q = P.slice();
     for (let w = 0; w < W; w++) {
@@ -145,6 +146,21 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
       Q[w * 3] += (x * k - P[w * 3]) * lam; Q[w * 3 + 1] += (y * k - P[w * 3 + 1]) * lam; Q[w * 3 + 2] += (z * k - P[w * 3 + 2]) * lam;
     }
     P.set(Q);
+  }
+  // the shirt may smooth outward over hollows but sink only a little over the bulges (shoulders, the seat), or what
+  // is underneath (skin, the trousers' waist) shows through it
+  if (g === 'top') {
+    const N = new Float32Array(W * 3);
+    const BY = new Float32Array(W);
+    for (let i = 0; i < p.count; i++) { const a = acc.get(keys[i])!; N.set([a.x, a.y, a.z], wid[i] * 3); BY[wid[i]] = bindPos[i * 3 + 1]; }
+    for (let w = 0; w < W; w++) {
+      const l = Math.hypot(N[w * 3], N[w * 3 + 1], N[w * 3 + 2]) || 1;
+      const nx = N[w * 3] / l, ny = N[w * 3 + 1] / l, nz = N[w * 3 + 2] / l;
+      const d = (P[w * 3] - P0[w * 3]) * nx + (P[w * 3 + 1] - P0[w * 3 + 1]) * ny + (P[w * 3 + 2] - P0[w * 3 + 2]) * nz;
+      // over the chest it may sink 12 mm (that hides the muscles); toward the hem, over the trousers' waist, not at all
+      const lim = -0.012 * THREE.MathUtils.smoothstep(BY[w], hb.y + 0.06, hb.y + 0.2);
+      if (d < lim) { const k = d - lim; P[w * 3] -= k * nx; P[w * 3 + 1] -= k * ny; P[w * 3 + 2] -= k * nz; }
+    }
   }
   for (let i = 0; i < p.count; i++) {
     const s = acc.get(keys[i])!.clone().normalize();
