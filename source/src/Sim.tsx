@@ -22,7 +22,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d16';
+const BUILD = '3d19';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
@@ -376,7 +376,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
     sfx.tap();
     const copied = openBrain(s);
     setIdea(false); setMenu(false);
-    showToast(!copied ? tx('Opening the brain…', 'פותח את המוח…') : brainOpensPage() ? tx('Your data is copied. In the brain: Sync data → paste.', 'הנתונים הועתקו. במוח: "סנכרון נתונים" ← הדבק.') : tx('The brain and your data are copied. In Claude: paste and send.', 'המוח והנתונים שלך הועתקו. ב-Claude: הדבק ושלח.'));
+    showToast(!copied ? tx('Opening the brain…', 'פותח את המוח…') : brainOpensPage() ? tx('Your data is copied. In the brain: Sync data → paste.', 'הנתונים הועתקו. במוח: "סנכרון נתונים" ← הדבק.') : tx('Your numbers are copied. In Claude, in your "Brain" project: paste and send.', 'הנתונים שלך הועתקו. ב-Claude, בפרויקט "המוח": הדבק ושלח.'));
   };
   const showToast = (text: string) => setToast({ text, key: Date.now() });
   useEffect(() => { if (!toast) return; const k = setTimeout(() => setToast(null), 2600); return () => clearTimeout(k); }, [toast]);

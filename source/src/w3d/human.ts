@@ -201,15 +201,19 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uHem;\nuniform vec3 uNeck;\nvarying vec3 vBind;').replace('void main() {', `void main() {
       if (abs(vBind.x) > uHem.x) discard;
       if (vBind.y < uHem.y) discard;
-      float dxz = length(vBind.xz - uNeck.xz);
-      float dip = smoothstep(0.0, 0.08, vBind.z - uNeck.z) * (0.012 + uHem.w);
-      if (vBind.y > uHem.z + 0.06 || (dxz < 0.095 && vBind.y > uHem.z - dip)) discard;
+      // the neckline: a round opening, an upright oval around the neck that closes in a shallow scoop at the
+      // front (half an ellipsoid below, straight up above), so its edge is one smooth curve on any body
+      vec3 nq = vBind - vec3(uNeck.x, uHem.z, uNeck.z + 0.012);
+      // (the scoop is only at the front: at the back the neckline runs straight across, as on a real T-shirt)
+      vec3 nr = vec3(0.085 + uHem.w * 0.6, (0.03 + uHem.w) * smoothstep(-0.03, 0.05, nq.z) + 0.004, 0.08 + uHem.w);
+      float ne = nq.y > 0.0 ? length(nq.xz / nr.xz) : length(nq / nr);
+      if (vBind.y > uHem.z + 0.06 || ne < 1.0) discard;
+      float neckD = (ne - 1.0) * 0.075;
       // distance to the nearest edge (hem, sleeve end, neckline), for the sewn band along it
-      float edge = min(vBind.y - uHem.y, uHem.x - abs(vBind.x));
-      if (dxz < 0.115) edge = min(edge, (uHem.z - dip) - vBind.y + max(0.0, 0.095 - dxz) * 0.0);
-      edge = min(edge, uHem.z + 0.06 - vBind.y);`).replace('#include <map_fragment>', `#include <map_fragment>
+      float edge = min(min(vBind.y - uHem.y, uHem.x - abs(vBind.x)), neckD);`).replace('#include <map_fragment>', `#include <map_fragment>
       diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.006, 0.017, edge));                       // the folded band
       diffuseColor.rgb *= 1.0 - 0.28 * (1.0 - smoothstep(0.0, 0.0016, abs(edge - 0.013)));        // its stitch line
+      if (neckD < 0.019) diffuseColor.rgb *= 0.92 + 0.08 * step(0.5, fract(atan(nq.z, nq.x) * 11.0)); // a ribbed collar
       if (!gl_FrontFacing) diffuseColor.rgb *= 0.55;                                            // the inside`);
   };
   mat.customProgramCacheKey = () => 'garment';
@@ -219,6 +223,203 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
   m.receiveShadow = true;
   m.frustumCulled = false;
   return m;
+}
+
+// A polo shirt's collar, placket and buttons, built on his own neck and chest. The neck is measured from the body
+// (its radius all the way round, just above the shirt's neckline); the collar is a band that stands up against the
+// neck and folds over and down onto the shoulders, longer at the front where it ends in two points either side of
+// the placket. The placket is a strip down the front of the shirt, found on the shirt by casting rays at it, with
+// two buttons. Each part moves with the bones of the shirt nearest to it. No logo, by design.
+function poloParts(body: THREE.SkinnedMesh, shirt: THREE.SkinnedMesh, look: HumanLook, L: ReturnType<typeof landmarks>) {
+  const group = new THREE.Group();
+  const h = hems('top', look, L), nk = L.neck;
+  const inv = new THREE.Matrix4().copy(body.matrixWorld).invert();
+  const sg = shirt.geometry as THREE.BufferGeometry;
+  const spos = sg.getAttribute('position') as THREE.BufferAttribute;
+  const ssi = sg.getAttribute('skinIndex') as THREE.BufferAttribute, ssw = sg.getAttribute('skinWeight') as THREE.BufferAttribute;
+  // --- the neck's radius around its axis (24 sectors, from the front, +z, toward +x)
+  const bg = body.geometry as THREE.BufferGeometry, bp = bg.getAttribute('position') as THREE.BufferAttribute;
+  const SEC = 24, sum = new Float32Array(SEC), cnt = new Float32Array(SEC), v = new THREE.Vector3();
+  const base = h.z; // where the collar sits: the shirt's neckline height (world, bind pose)
+  for (let i = 0; i < bp.count; i++) {
+    v.fromBufferAttribute(bp, i).applyMatrix4(body.matrixWorld);
+    if (v.y < base + 0.005 || v.y > base + 0.05) continue;
+    const dx = v.x - nk.x, dz = v.z - nk.z, r = Math.hypot(dx, dz);
+    if (r > 0.1) continue;
+    const k = Math.floor(((Math.atan2(dx, dz) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * SEC) % SEC;
+    sum[k] += r; cnt[k]++;
+  }
+  const rawR = Array.from({ length: SEC }, (_, k) => (cnt[k] ? sum[k] / cnt[k] : NaN));
+  const known = rawR.filter((x) => !isNaN(x));
+  const meanR = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 0.058;
+  const neckR = rawR.map((x) => (isNaN(x) ? meanR : x));
+  for (let pass = 0; pass < 2; pass++) { const c = neckR.slice(); for (let k = 0; k < SEC; k++) neckR[k] = (c[(k + SEC - 1) % SEC] + 2 * c[k] + c[(k + 1) % SEC]) / 4; }
+  const rAt = (phi: number) => { const f = ((phi / (Math.PI * 2)) * SEC + SEC) % SEC, k = Math.floor(f), t = f - k; return neckR[k] * (1 - t) + neckR[(k + 1) % SEC] * t; };
+  // --- skin weights: copy those of the nearest shirt vertex (geometry space)
+  const weightsFor = (geo: THREE.BufferGeometry) => {
+    const pa = geo.getAttribute('position') as THREE.BufferAttribute;
+    const si = new Uint16Array(pa.count * 4), sw = new Float32Array(pa.count * 4), q = new THREE.Vector3(), w = new THREE.Vector3();
+    for (let n = 0; n < pa.count; n++) {
+      q.fromBufferAttribute(pa, n);
+      let bi = 0, bd = Infinity;
+      for (let i = 0; i < spos.count; i++) { w.fromBufferAttribute(spos, i); const d = w.distanceToSquared(q); if (d < bd) { bd = d; bi = i; } }
+      for (let c = 0; c < 4; c++) { si[n * 4 + c] = ssi.getComponent(bi, c); sw[n * 4 + c] = ssw.getComponent(bi, c); }
+    }
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+  };
+  const skinned = (geo: THREE.BufferGeometry, m: THREE.Material) => {
+    weightsFor(geo);
+    const mesh = new THREE.SkinnedMesh(geo, m);
+    mesh.bind(body.skeleton, body.bindMatrix);
+    mesh.castShadow = false; mesh.receiveShadow = true; mesh.frustumCulled = false;
+    return mesh;
+  };
+  const col = new THREE.Color(look.topColor);
+  // the same cloth as the shirt (sheen included), so collar and body match in any light
+  const fabric = new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.92, sheen: 0.6, sheenRoughness: 0.8, sheenColor: new THREE.Color('#ffffff'), map: weave('knit'), side: THREE.DoubleSide });
+  const under = new THREE.MeshPhysicalMaterial({ color: col.clone().multiplyScalar(0.95), roughness: 0.92, sheen: 0.6, sheenRoughness: 0.8, sheenColor: new THREE.Color('#ffffff'), map: weave('knit'), side: THREE.DoubleSide });
+  // where the shirt's visible surface is under a point (a ray straight down; parts the shader cuts away don't count)
+  const sb = sg.getAttribute('aBind') as THREE.BufferAttribute;
+  const shown = (i: number) => {
+    const x = sb.getX(i), y = sb.getY(i), z = sb.getZ(i);
+    if (Math.abs(x) > h.x || y < h.y || y > h.z + 0.06) return false;
+    const q = new THREE.Vector3(x - nk.x, y - h.z, z - nk.z - 0.012);
+    const ry = (0.03 + h.w) * THREE.MathUtils.smoothstep(q.z, -0.03, 0.05) + 0.004;
+    const e = q.y > 0 ? Math.hypot(q.x / (0.085 + h.w * 0.6), q.z / (0.08 + h.w)) : Math.hypot(q.x / (0.085 + h.w * 0.6), q.y / ry, q.z / (0.08 + h.w));
+    return e >= 1;
+  };
+  const probe = new THREE.Mesh(sg, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  const ray = new THREE.Raycaster(), downDir = new THREE.Vector3(0, -1, 0).transformDirection(inv);
+  const surfaceBelow = (xw: number, zw: number) => {
+    ray.set(new THREE.Vector3(xw, base + 0.2, zw).applyMatrix4(inv), downDir);
+    for (const hit of ray.intersectObject(probe, false)) {
+      const f = hit.face!;
+      if ([f.a, f.b, f.c].filter(shown).length < 2) continue;
+      // only the shirt's top, near the neckline: a ray that slips past it must not land far down the back
+      const wy = hit.point.clone().applyMatrix4(body.matrixWorld).y;
+      return wy > base - 0.08 ? hit.point.clone() : null;
+    }
+    return null;
+  };
+
+  // --- the collar: a loft around the neck (phi from the front gap round the back to the other side) through a
+  // cross-section that goes up the stand, rolls over, and falls outward and down
+  const GAP = 0.2, NP = 56, prof = [[0.012, -0.01], [0.008, 0.018], [0.009, 0.032], [0.02, 0.042], [0.034, 0.034], [0.046, 0.016], [0.058, 0.0], [0.068, -0.012], [0.076, -0.022]];
+  const LIE = 5; // from this point of the section on, the collar lies on the shirt
+  const NS = prof.length, cp: number[] = [], cuv: number[] = [], cidx: number[] = [], found: boolean[] = [], ccol: number[] = [];
+  for (let a = 0; a <= NP; a++) {
+    const phi = GAP + (a / NP) * (Math.PI * 2 - 2 * GAP);
+    const front = 1 - THREE.MathUtils.smoothstep(Math.min(phi, Math.PI * 2 - phi), GAP, 1.1); // 1 at the collar points
+    const r0 = rAt(phi), sx = Math.sin(phi), cz = Math.cos(phi);
+    for (let j = 0; j < NS; j++) {
+      const t = j / (NS - 1);
+      let dr = prof[j][0], dy = prof[j][1];
+      // the points: the fall reaches further out and down at the front
+      dr += 0.02 * front * t * t; dy -= 0.04 * front * t * t;
+      // at the front the stand is lower, as a real collar is
+      dy -= 0.012 * front * (1 - t);
+      const xw = nk.x + sx * (r0 + dr), zw = nk.z + cz * (r0 + dr);
+      v.set(xw, base + dy, zw).applyMatrix4(inv);
+      let ok = j < LIE;
+      if (j >= LIE) { const sp = surfaceBelow(xw, zw); if (sp) { const lift = new THREE.Vector3(0, 1, 0).transformDirection(inv).multiplyScalar(0.009); v.copy(sp).add(lift); ok = true; } }
+      cp.push(v.x, v.y, v.z); cuv.push(a / NP * 6, t); found.push(ok);
+      // the outer edge is a little darker, with a stitch line, so the collar reads against the shirt
+      const shade = j === NS - 1 ? 0.8 : j === NS - 2 ? 0.9 : j === LIE - 1 ? 0.88 : 1;
+      ccol.push(shade, shade, shade);
+    }
+  }
+  // a point whose ray found no shirt takes the nearest found point along the neck in its row
+  for (let j = LIE; j < NS; j++) for (let a = 0; a <= NP; a++) {
+    if (found[a * NS + j]) continue;
+    for (let d = 1; d <= NP; d++) {
+      const b = [a - d, a + d].find((x) => x >= 0 && x <= NP && found[x * NS + j]);
+      if (b !== undefined) { for (let k = 0; k < 3; k++) cp[(a * NS + j) * 3 + k] = cp[(b * NS + j) * 3 + k]; break; }
+    }
+  }
+  // smooth the collar along the neck (each row of the section), so one odd ray can't make a spike
+  for (let pass = 0; pass < 3; pass++) {
+    const c = cp.slice();
+    for (let a = 1; a < NP; a++) for (let j = 0; j < NS; j++) for (let k = 0; k < 3; k++) {
+      const i = (a * NS + j) * 3 + k;
+      cp[i] = (c[i - NS * 3] + 2 * c[i] + c[i + NS * 3]) / 4;
+    }
+  }
+  for (let a = 0; a < NP; a++) for (let j = 0; j < NS - 1; j++) {
+    const i0 = a * NS + j, i1 = i0 + 1, i2 = i0 + NS, i3 = i2 + 1;
+    cidx.push(i0, i1, i2, i1, i3, i2); // outward-facing
+  }
+  const cg = new THREE.BufferGeometry();
+  cg.setAttribute('position', new THREE.Float32BufferAttribute(cp, 3));
+  cg.setAttribute('uv', new THREE.Float32BufferAttribute(cuv, 2));
+  cg.setAttribute('color', new THREE.Float32BufferAttribute(ccol, 3));
+  cg.setIndex(cidx); cg.computeVertexNormals();
+  const collarMesh = skinned(cg, fabric.clone());
+  (collarMesh.material as THREE.MeshPhysicalMaterial).vertexColors = true;
+  collarMesh.castShadow = true; // its soft shadow on the shirt shows where the collar lies
+  group.add(collarMesh);
+
+  // --- the placket: a strip down the front of the shirt, 3 cm wide and 12 cm long, a little proud of it
+  const fwdDir = new THREE.Vector3(0, 0, -1).transformDirection(inv);
+  const hitAt = (x: number, y: number) => {
+    ray.set(new THREE.Vector3(nk.x + x, y, nk.z + 0.4).applyMatrix4(inv), fwdDir);
+    const hit = ray.intersectObject(probe, false)[0];
+    return hit && hit.face ? { p: hit.point.clone(), n: hit.face.normal.clone() } : null;
+  };
+  const top = base - 0.012 - 0.03, rows = 12, pp: number[] = [], pidx: number[] = [], buttons: { p: THREE.Vector3; n: THREE.Vector3 }[] = [];
+  let ok = true;
+  for (let r = 0; r <= rows; r++) {
+    const y = top - (r / rows) * 0.12;
+    for (const x of [-0.016, 0.016]) {
+      const hh = hitAt(x, y);
+      if (!hh) { ok = false; break; }
+      hh.p.addScaledVector(hh.n, 0.003);
+      pp.push(hh.p.x, hh.p.y, hh.p.z);
+    }
+    if (!ok) break;
+    if (r) { const k = r * 2; pidx.push(k - 2, k - 1, k, k - 1, k + 1, k); }
+  }
+  if (ok) {
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3));
+    pg.setIndex(pidx); pg.computeVertexNormals();
+    group.add(skinned(pg, under));
+    for (const dy of [0.03, 0.075]) { const hh = hitAt(0, top - dy); if (hh) buttons.push(hh); }
+    const btnGeo = new THREE.CylinderGeometry(0.0055, 0.0055, 0.003, 14);
+    const parts: THREE.BufferGeometry[] = [];
+    for (const b of buttons) {
+      const g = btnGeo.clone();
+      g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.n.clone().normalize()));
+      const at = b.p.clone().addScaledVector(b.n, 0.0055);
+      g.translate(at.x, at.y, at.z);
+      parts.push(g);
+    }
+    if (parts.length) {
+      const bgeo = mergeGeometries(parts);
+      group.add(skinned(bgeo, new THREE.MeshStandardMaterial({ color: '#f4f1ea', roughness: 0.35 })));
+    }
+  }
+  probe.material.dispose();
+  return group;
+}
+
+// joins geometries that share position and normal attributes (the buttons)
+function mergeGeometries(gs: THREE.BufferGeometry[]) {
+  const pos: number[] = [], nor: number[] = [], idx: number[] = [];
+  let o = 0;
+  for (const g0 of gs) {
+    const g = g0.index ? g0 : g0;
+    const pa = g.getAttribute('position') as THREE.BufferAttribute, na = g.getAttribute('normal') as THREE.BufferAttribute;
+    for (let i = 0; i < pa.count; i++) { pos.push(pa.getX(i), pa.getY(i), pa.getZ(i)); nor.push(na.getX(i), na.getY(i), na.getZ(i)); }
+    const ix = g.index ? Array.from(g.index.array) : Array.from({ length: pa.count }, (_, i) => i);
+    for (const i of ix) idx.push(i + o);
+    o += pa.count;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  out.setIndex(idx);
+  return out;
 }
 
 // Skin tone: keep the painted detail (lips, shading) but move the hue to the chosen colour.
@@ -440,7 +641,9 @@ export class Human {
     const sole = new THREE.Color(look.sole), upper = new THREE.Color(look.shoes);
     const parent = this.body.parent!;
     parent.add(shell(this.body, 'bottom', look, 0.02, botM, L));
-    parent.add(shell(this.body, 'top', look, look.top === 'hoodie' ? 0.036 : 0.03, topM, L));
+    const shirt = shell(this.body, 'top', look, look.top === 'hoodie' ? 0.036 : 0.03, topM, L);
+    parent.add(shirt);
+    if (look.top === 'polo') parent.add(poloParts(this.body, shirt, look, L));
     this.addSneakers(L, upper, sole);
     this.setHead(look.head);
     this.root.position.copy(keep.p);

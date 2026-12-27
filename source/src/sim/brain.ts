@@ -68,6 +68,14 @@ export function brainPrompt(d: Data, now: number) {
 ${JSON.stringify(snap)}`;
 }
 
+// On this iPhone the brain lives in his "המוח" project in the Claude app: who the brain is and how it works are
+// the project's instructions, so the app only brings the fresh numbers, to paste into a chat there.
+export function brainUpdate(d: Data, now: number) {
+  return `[עדכון נתונים מ-Clock In · ${new Date(now).toLocaleString('he-IL')}]
+שמור את הנתונים (brain/state), תגיד לי בקצרה מה השתנה מאז הפעם הקודמת, ואילו רעיונות מחכים לנו.
+${JSON.stringify(brainSnapshot(d, now))}`;
+}
+
 // The weekly check-in writes new ideas on Saturday evening (Israel time). The world shows a thought bubble
 // when that has happened since the brain was last opened from here.
 const LAST = 'brain.lastOpen';
@@ -112,7 +120,7 @@ export function openBrain(d: Data) {
     if (!win) location.href = BRAIN_URL;
     return copied;
   }
-  const copied = copy(brainPrompt(d, now));
+  const copied = copy(brainUpdate(d, now));
   // the Claude app answers claude:// links; if it doesn't open, fall back to Claude on the web
   const t0 = Date.now();
   setTimeout(() => { if (!document.hidden && Date.now() - t0 < 4000) window.open('https://claude.ai/new', '_blank'); }, 1600);
