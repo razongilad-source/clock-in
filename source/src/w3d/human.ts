@@ -111,10 +111,12 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
     for (let k = 0; k < 4; k++) { const w = sw.getComponent(i, k); if (w > bw) { bw = w; best = si.getComponent(i, k); } }
     grow[i] = GROW[g].test(names[best] || '') ? 1 : 0;
   }
+  const hb = hems(g, look, L);
+  const inBox = (i: number) => g === 'top' && Math.abs(bindPos[i * 3]) < hb.x + 0.04 && bindPos[i * 3 + 1] > hb.y - 0.05 && bindPos[i * 3 + 1] < hb.z + 0.1;
   const tri: number[] = [];
   for (let i = 0; i < idx.count; i += 3) {
     const a = idx.getX(i), b = idx.getX(i + 1), c = idx.getX(i + 2);
-    if (grow[a] + grow[b] + grow[c] >= 1) tri.push(a, b, c);
+    if (grow[a] + grow[b] + grow[c] >= 1 || (inBox(a) && inBox(b) && inBox(c))) tri.push(a, b, c);
   }
   // vertices on the same spot (UV seams) must move together or the shell cracks
   const key = (i: number) => `${p.getX(i).toFixed(4)},${p.getY(i).toFixed(4)},${p.getZ(i).toFixed(4)}`;
@@ -132,7 +134,7 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
     const a = wid[tri[t]], b = wid[tri[t + 1]], c = wid[tri[t + 2]];
     nb[a].add(b).add(c); nb[b].add(a).add(c); nb[c].add(a).add(b);
   }
-  const iters = g === 'shoe' ? 6 : g === 'bottom' ? 3 : 5;
+  const iters = g === 'shoe' ? 6 : g === 'bottom' ? 3 : 8;
   for (let it = 0; it < iters; it++) {
     const Q = P.slice();
     for (let w = 0; w < W; w++) {
@@ -147,7 +149,16 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
   for (let i = 0; i < p.count; i++) {
     const s = acc.get(keys[i])!.clone().normalize();
     const w = wid[i];
-    p.setXYZ(i, P[w * 3] + s.x * offset, P[w * 3 + 1] + s.y * offset, P[w * 3 + 2] + s.z * offset);
+    let off = offset;
+    if (g === 'top') {
+      const by = bindPos[i * 3 + 1], bx = Math.abs(bindPos[i * 3]);
+      const chest = L.neck.y - 0.22;
+      if (bx < Math.abs(L.sh.x)) off += 0.011 * THREE.MathUtils.smoothstep(chest - by, 0, chest - hb.y) * (s.z > 0 ? 1 : 0.6); // hangs off the belly
+      if (bx > Math.abs(L.sh.x)) off += 0.01 * THREE.MathUtils.smoothstep(bx, hb.x - 0.07, hb.x); // the sleeve opens toward its end
+      if (bx < Math.abs(L.sh.x)) off += 0.009 * (1 - THREE.MathUtils.smoothstep(by, hb.y, hb.y + 0.09)); // the hem sits over the trousers' waist
+      if (bx < 0.07 && s.z < 0) off += 0.012 * (1 - THREE.MathUtils.smoothstep(by, hb.y, hb.y + 0.14)) * (1 - bx / 0.07); // bridges the small of the back
+    }
+    p.setXYZ(i, P[w * 3] + s.x * off, P[w * 3 + 1] + s.y * off, P[w * 3 + 2] + s.z * off);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', p);
@@ -166,7 +177,7 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
   // smooth hem lines: cut in the fragment shader against the bind pose
   const h = hems(g, look, L);
   const neck = L.neck.clone();
-  mat.side = THREE.FrontSide;
+  mat.side = THREE.DoubleSide; // the inside shows at the sleeves, hem and neck, as real cloth does
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uHem = { value: h };
     sh.uniforms.uNeck = { value: neck };
@@ -176,7 +187,14 @@ function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: num
       if (vBind.y < uHem.y) discard;
       float dxz = length(vBind.xz - uNeck.xz);
       float dip = smoothstep(0.0, 0.08, vBind.z - uNeck.z) * (0.012 + uHem.w);
-      if (vBind.y > uHem.z + 0.06 || (dxz < 0.095 && vBind.y > uHem.z - dip)) discard;`);
+      if (vBind.y > uHem.z + 0.06 || (dxz < 0.095 && vBind.y > uHem.z - dip)) discard;
+      // distance to the nearest edge (hem, sleeve end, neckline), for the sewn band along it
+      float edge = min(vBind.y - uHem.y, uHem.x - abs(vBind.x));
+      if (dxz < 0.115) edge = min(edge, (uHem.z - dip) - vBind.y + max(0.0, 0.095 - dxz) * 0.0);
+      edge = min(edge, uHem.z + 0.06 - vBind.y);`).replace('#include <map_fragment>', `#include <map_fragment>
+      diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.006, 0.017, edge));                       // the folded band
+      diffuseColor.rgb *= 1.0 - 0.28 * (1.0 - smoothstep(0.0, 0.0016, abs(edge - 0.013)));        // its stitch line
+      if (!gl_FrontFacing) diffuseColor.rgb *= 0.55;                                            // the inside`);
   };
   mat.customProgramCacheKey = () => 'garment';
   const m = new THREE.SkinnedMesh(geo, mat);
