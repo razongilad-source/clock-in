@@ -4,35 +4,13 @@
 // Cheap enough for the iPhone: ~1,600 vertices, rebuilt only while something moves.
 import * as THREE from 'three';
 import type { BedInfo } from './house';
+import { BakedPlace, litOnBed } from './baked';
 
-const NU = 46, NV = 36;
+const NU = 84, NV = 64;
 const HANG = 0.25; // how far it falls over the sides and the foot end
 const R = 0.05; // radius of the rounded edge where it goes over the mattress
 const TH = 0.042; // quilt height above the sheet (a thick duvet)
 const CELL = 0.04;
-
-function stitchTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d');
-  if (!g) return null;
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, 128, 128);
-  // quilted diamonds: soft shadowed seams with a stitched line on top
-  g.strokeStyle = 'rgba(40,50,90,0.16)';
-  g.lineWidth = 7;
-  const lines = () => { g.beginPath(); g.moveTo(-64, 0); g.lineTo(64, 128); g.moveTo(0, 0); g.lineTo(128, 128); g.moveTo(64, 0); g.lineTo(192, 128); g.moveTo(-64, 128); g.lineTo(64, 0); g.moveTo(0, 128); g.lineTo(128, 0); g.moveTo(64, 128); g.lineTo(192, 0); g.stroke(); };
-  lines();
-  g.strokeStyle = 'rgba(255,255,255,0.55)';
-  g.lineWidth = 1.5;
-  g.setLineDash([5, 4]);
-  lines();
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
-}
 
 export class Quilt {
   mesh: THREE.Mesh;
@@ -47,10 +25,10 @@ export class Quilt {
   private fnx: number;
   private fnz: number;
   private dirty = true;
-  private quiltColor = new THREE.Color('#7fb2ea');
-  private sheetColor = new THREE.Color('#f7f4ee');
+  private quiltColor = new THREE.Color('#dfd8cb');
+  private sheetColor = new THREE.Color('#ebe5da');
 
-  constructor(private b: BedInfo, top: number) {
+  constructor(private b: BedInfo, top: number, B: BakedPlace) {
     this.top = this.topT = top;
     const n = (NU + 1) * (NV + 1);
     this.pos = new Float32Array(n * 3);
@@ -65,7 +43,9 @@ export class Quilt {
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
     this.geo.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
     this.geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, side: THREE.DoubleSide, map: stitchTexture() });
+    // washed cotton with a fine stripe and real creases; the sun from the window falls on it as it was baked
+    const m = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide, map: B.tex.duvet, normalMap: B.tex.crumple, normalScale: new THREE.Vector2(0.48, 0.48), sheen: 0.3, sheenRoughness: 0.8, sheenColor: new THREE.Color('#fff4e2') });
+    litOnBed(m, B);
     this.mesh = new THREE.Mesh(this.geo, m);
     this.mesh.castShadow = this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
@@ -172,11 +152,22 @@ export class Quilt {
         // the turned-down sheet: a soft roll along the top edge, its very edge tucked a little lower
         const r = along / ROLL;
         if (r < 1) y += this.roll * Math.sin(Math.PI * Math.min(1, r * 1.15)) - (v === 0 ? 0.012 : 0);
+        // a real duvet is never flat: feathers gather in soft hills, long folds run off toward the corners, and where
+        // it hangs the hem swings in and out
+        const s1 = Math.sin(c * 5.1 + 1.3 * Math.sin(along * 2.3)) * Math.sin(along * 4.3 + 0.8 * Math.sin(c * 3.1)), s2 = Math.sin((c * 0.8 + along) * 9.7 + 2 * Math.sin(c * 2.2 + 1)) , s3 = Math.sin((c - along * 0.6) * 14.3 + 1.7 * Math.sin(along * 3.7));
+        const flat = r < 1 ? r * r : 1, hang = Math.min(1, Math.max(0, down - R * 0.6) / 0.16);
+        y += (0.0085 * s1 + 0.0034 * Math.max(0, s2) * s2 + 0.0022 * s3) * flat * (1 - 0.6 * hang);
+        if (hang > 0) {
+          const w = hang * (0.013 * Math.sin(along * 17 + 1.5 * Math.sin(along * 5)) + 0.006 * Math.sin(along * 41));
+          if (c < 0) x -= w + 0.004; else if (c > W) x += w + 0.004;
+          if (a > z1) z += hang * (0.014 * Math.sin(c * 15 + 1.2 * Math.sin(c * 6)) + 0.006 * Math.sin(c * 37)) + 0.004;
+          y -= 0.010 * hang * Math.sin((c + along) * 7);
+        }
         const i = v * (NU + 1) + u;
         this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
         const cc = r < 1 ? this.sheetColor : this.quiltColor;
         this.col[i * 3] = cc.r; this.col[i * 3 + 1] = cc.g; this.col[i * 3 + 2] = cc.b;
-        uv.setXY(i, x * 1.7, z * 1.7);
+        uv.setXY(i, c * 1.15, along * 1.15); // along the cloth, so the stripes hang straight down the sides
       }
     }
     (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
@@ -189,7 +180,6 @@ export class Quilt {
   dispose() {
     this.geo.dispose();
     const m = this.mesh.material as THREE.MeshStandardMaterial;
-    m.map?.dispose();
     m.dispose();
   }
 }
@@ -198,8 +188,8 @@ export class Quilt {
 // thinning to the seam and its corner "ears"), the bottom one lying flat on the sheet. A real grid of vertices
 // across the top, so a head can press a dent into it. w x d footprint; the mesh's origin sits `lift` above the
 // sheet (the old pillow's placement), so it drops in where the old one was. One mesh, one material.
-export function pillowGeometry(w = 0.66, d = 0.42, thick = 0.105, seam = 0.016, lift = 0.026, nu = 26, nv = 18) {
-  const pos: number[] = [], idx: number[] = [], dentK: number[] = [];
+export function pillowGeometry(w = 0.66, d = 0.42, thick = 0.105, seam = 0.016, lift = 0.026, nu = 34, nv = 24) {
+  const pos: number[] = [], idx: number[] = [], dentK: number[] = [], uv: number[] = [];
   const g = (t: number) => Math.sqrt(Math.max(0, 1 - t * t * t * t)); // flat-ish middle, falling to the seam
   const yb = -lift; // the sheet
   for (const top of [true, false]) {
@@ -209,7 +199,10 @@ export function pillowGeometry(w = 0.66, d = 0.42, thick = 0.105, seam = 0.016, 
       const u = -Math.cos((Math.PI * i) / nu), v = -Math.cos((Math.PI * j) / nv);
       const h = g(u) * g(v);
       const y = top ? yb + seam / 2 + (thick - seam / 2) * h : yb + seam / 2 - (seam / 2) * Math.min(1, h * 4);
-      pos.push((u * w) / 2, y, (v * d) / 2);
+      // the seam is drawn in between its corners, and the filling lies a little unevenly
+      const inU = 1 - 0.075 * (1 - u * u), inV = 1 - 0.055 * (1 - v * v), lump = top ? 0.006 * h * Math.sin(u * 5.2 + 1.1) * Math.sin(v * 3.7 + 0.4) + 0.0035 * h * (1 - h) * 4 * Math.sin(Math.atan2(v, u) * 11) : 0;
+      pos.push((u * w) / 2 * inV, y + lump, (v * d) / 2 * inU);
+      uv.push(u * w * 0.9, v * d * 0.9);
       dentK.push(top ? 1 : 0);
     }
     for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
@@ -219,6 +212,7 @@ export function pillowGeometry(w = 0.66, d = 0.42, thick = 0.105, seam = 0.016, 
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geo.setIndex(idx);
   geo.computeVertexNormals();
   geo.userData.rest = Float32Array.from(pos);

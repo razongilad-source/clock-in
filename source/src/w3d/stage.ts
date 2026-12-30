@@ -2,8 +2,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Human, HumanLook, Sources } from './human';
-import { blob } from './tex';
-import { IOS } from './core';
+import { IOS, blob } from './core';
 
 export class AvatarStage {
   renderer: THREE.WebGLRenderer;
@@ -55,6 +54,7 @@ export class AvatarStage {
     this.scene.add(sh);
     this.human = new Human(src, look);
     this.human.play('Idle_Calm', 0);
+    this.human.onDressed = () => this.human.play('Idle_Calm', 0);
     this.scene.add(this.human.root);
     canvas.style.touchAction = 'none';
     let px = 0;

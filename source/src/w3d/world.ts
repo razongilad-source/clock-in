@@ -1,22 +1,17 @@
 // The 3D world engine: renderer, lighting, the home diorama, the avatar, walking, activities, the car.
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { N8AOPass } from 'n8ao';
-import { Kit, loadKit } from './kit';
-import { House, buildHouse, D, TW, AW, GX, Spot, WALL } from './house';
+import { BakedPlace, LIGHT, enterPlace, lightAt, lit, litAll, loadBaked, loadPlace, loadTex, mixProbes } from './baked';
+import { buildApartment } from './apartment';
+import { House, D, TW, AW, GX, Spot, WALL } from './house';
 import { Human, HumanLook, Sources, loadPeople } from './human';
 import { EngineSound } from './engine';
 import { Place, buildWork, buildBar } from './places';
 import { buildGarden, GARDEN_SUN } from './garden';
 import { CanvasTex, IOS } from './core';
 import { pillowTop } from './bed';
-import { blob } from './tex';
+import { blob } from './core';
 import { Quilt, dentPillow, pillowGeometry } from './bed';
-import { Cat } from './pet';
 
 export type Activity = 'idle' | 'walk' | 'sit' | 'type' | 'sleep' | 'drive' | 'cook' | 'eat' | 'wardrobe' | 'fridge' | 'tv' | 'dance' | 'smoke' | 'drink' | 'work' | 'kneel' | 'shake';
 export type PlaceId = 'home' | 'work' | 'bar' | 'garden';
@@ -26,18 +21,36 @@ export type WorldEvent =
   | { type: 'floor' }
   | { type: 'engine'; state: 'off' | 'cranking' | 'running' }
   | { type: 'error'; message: string }
+  | { type: 'loading'; on: boolean }
   | { type: 'lost' }
   | { type: 'restored' };
 
-const cache: { kit?: Promise<Kit>; people?: Promise<Sources> } = {};
+const cache: { people?: Promise<Sources>; home?: Promise<BakedPlace>; more: Partial<Record<PlaceId, Promise<BakedPlace>>> } = { more: {} };
 // Loads both model files once; a failed download is forgotten so the next try starts fresh.
-export function preload(kitUrl: string, peopleUrl: string) {
-  cache.kit ||= loadKit(kitUrl).catch((e) => { cache.kit = undefined; throw new Error('kit: ' + (e?.message || e)); });
-  cache.people ||= loadPeople(peopleUrl).catch((e) => { cache.people = undefined; throw new Error('people: ' + (e?.message || e)); });
-  return Promise.all([cache.kit, cache.people]);
+// the baked home: its model, its light, the garden views and the room's reflections (all in one folder, next to the model)
+async function loadHome(homeUrl: string): Promise<BakedPlace> {
+  const q = homeUrl.includes('?') ? homeUrl.slice(homeUrl.indexOf('?')) : '', base = homeUrl.slice(0, homeUrl.lastIndexOf('/') + 1);
+  const B = await loadBaked(base, 'home', ['home', 'garage'], q);
+  await Promise.all([
+    ...['view_day', 'view_dusk', 'view_night', 'crumple', 'duvet', 'fabric'].map(async (n) => { B.tex[n] = await loadTex(`${base}tex/${n}.webp${q}`, n !== 'crumple', !n.startsWith('view'), 4); }),
+  ]);
+  const env = await Promise.all(['env_day', 'env_night'].map((n) => loadTex(`${base}${n}.webp${q}`, false, false, 1)));
+  for (const t of env) t.wrapS = THREE.RepeatWrapping;
+  B.env = [env[0], env[1]]; B.own.push(...env);
+  return B;
 }
-// iPhones share a small graphics memory budget with the whole system, so full quality renders at 1.5x there instead of 2x
-const FULL_DPR = () => Math.min(IOS ? 1.5 : 2, window.devicePixelRatio || 1);
+// his other places: fetched once, in the background after the home is up, or at once when he goes there
+function morePlace(homeUrl: string, id: PlaceId) {
+  const q = homeUrl.includes('?') ? homeUrl.slice(homeUrl.indexOf('?')) : '', base = homeUrl.slice(0, homeUrl.lastIndexOf('/') + 1);
+  return (cache.more[id] ||= loadPlace(base, id, q, id === 'garden' ? ['pano', 'flora'] : id === 'work' ? ['view_day'] : [], id === 'garden' ? 0.8 : 0.5).catch((e) => { delete cache.more[id]; throw new Error(id + ': ' + (e?.message || e)); }));
+}
+export function preload(homeUrl: string, peopleUrl: string) {
+  cache.home ||= loadHome(homeUrl).catch((e) => { cache.home = undefined; throw new Error('home: ' + (e?.message || e)); });
+  cache.people ||= loadPeople(peopleUrl).catch((e) => { cache.people = undefined; throw new Error('people: ' + (e?.message || e)); });
+  return Promise.all([cache.people, cache.home]);
+}
+// drawn at the screen's own sharpness (the baked world leaves room for it); setLow() steps down if a phone struggles
+const FULL_DPR = () => Math.min(2, window.devicePixelRatio || 1);
 
 // ---------- navigation on a 20 cm grid ----------
 const CELL = 0.2;
@@ -141,9 +154,7 @@ type Puff = { m: THREE.Sprite; born: number; life: number; v: THREE.Vector3; z?:
 export class World3D {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
-  camera = new THREE.PerspectiveCamera(30, 1, 0.3, 200);
-  composer: EffectComposer | null = null;
-  ao: N8AOPass | null = null;
+  camera = new THREE.PerspectiveCamera(30, 1, 0.3, 420);
   house!: House;
   avatar!: Human;
   nav!: Nav;
@@ -171,7 +182,8 @@ export class World3D {
   /** one-finger drag in screen pixels */
   orbit(dx: number, dy: number) {
     this.yaw = THREE.MathUtils.clamp(this.yaw - dx * 0.0085, -1.95, 1.95);
-    this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.005, THREE.MathUtils.degToRad(14), THREE.MathUtils.degToRad(72));
+    this.pitchT = null;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + dy * 0.005, THREE.MathUtils.degToRad(this.placeId === 'garden' ? 8 : 14), THREE.MathUtils.degToRad(72));
   }
   /** two-finger pinch: scale > 1 means the fingers moved apart (zoom in) */
   pinch(scale: number) {
@@ -182,12 +194,14 @@ export class World3D {
   /** the 🔭 button: whole place from the front, or back to a close follow */
   viewAll(all: boolean) {
     this.yaw = 0;
-    this.pitch = THREE.MathUtils.degToRad(34);
-    this.spanT = all ? this.width + 1.5 : Math.min(4.8, this.width + 0.6);
+    const out = this.placeId === 'garden';
+    this.pitchT = null; if (!all) this.gardenPart = -1;
+    this.pitch = THREE.MathUtils.degToRad(out ? (all ? 24 : 10) : 34);
+    this.spanT = all ? (out ? 15.5 : this.width + 1.5) : Math.min(4.8, this.width + 0.6);
     this.zoom = all ? 0 : 1;
   }
   private collectWalls(root: THREE.Object3D) {
-    for (const f of this.fade) f.mats.forEach((m, i) => { const o = (f.mesh.userData.origMats as THREE.Material[])[i]; if (o) (f.mesh.material as THREE.Material[])[i] = o; });
+    for (const f of this.fade) { const o = f.mesh.userData.origMats as THREE.Material[]; f.mesh.material = o.length === 1 ? o[0] : o; }
     this.fade = [];
     root.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -196,7 +210,7 @@ export class World3D {
       m.userData.origMats = orig;
       // private copies so one wall can fade without touching the others that share its paint
       const mats = orig.map((x) => x.clone());
-      m.material = mats;
+      m.material = mats.length === 1 ? mats[0] : mats;
       this.fade.push({ mesh: m, x: m.userData.wallX, mats, a: 1 });
     });
   }
@@ -215,7 +229,6 @@ export class World3D {
   private prop: THREE.Object3D | null = null;
   private drinkT = 0;
   quilt!: Quilt;
-  cat!: Cat;
   private bg = new THREE.Color('#ede7ff');
   hourOverride: number | null = null;
   placeId: PlaceId = 'home';
@@ -414,18 +427,16 @@ export class World3D {
     const r = this.avatar.root;
     this.settle = { fx: r.position.x, fz: r.position.z, fr: r.rotation.y, tx: x, tz: z, tr: rot, t: 0, dur };
   }
-  private lowQ = false;
-  setLow(low: boolean) {
-    if (low === this.lowQ || !this.composer) return;
-    this.lowQ = low;
-    const c = this.composer;
-    c.passes.slice().forEach((p) => c.removePass(p));
-    if (!low && this.ao) c.addPass(this.ao);
-    else c.addPass(new RenderPass(this.scene, this.camera));
-    c.addPass(new OutputPass());
-    this.renderer.setPixelRatio(low ? 1.25 : FULL_DPR());
+  // three steps of sharpness; a phone that cannot hold the frame rate goes one step down and stays there
+  private quality = 2;
+  setLow(low: boolean) { this.setQuality(low ? Math.min(this.quality, 0) : 2); }
+  private setQuality(q: number) {
+    if (q === this.quality) return;
+    this.quality = q;
+    this.renderer.setPixelRatio(Math.min(FULL_DPR(), [1.25, 1.6, 2][q]));
     this.resize(this.w, this.h);
   }
+  private slow = 0;
   fps = 60;
   private frames = 0;
   private fpsT = 0;
@@ -441,12 +452,9 @@ export class World3D {
   // run fn after `sec` of world time (so it follows the game clock, pauses with it)
   private after(sec: number, fn: () => void) { this.timers.push({ at: this.t + sec, fn }); }
 
-  constructor(public canvas: HTMLCanvasElement, private kit: Kit, private people: Sources, look: HumanLook, opts: { dark?: boolean; low?: boolean; safe?: boolean; lite?: boolean } = {}) {
-    // lite (the iPhone default): no post-processing and no generated environment lighting, the two heaviest GPU jobs
-    const direct = !!opts.safe || !!opts.lite;
+  constructor(public canvas: HTMLCanvasElement, private people: Sources, private baked: BakedPlace, look: HumanLook, opts: { dark?: boolean; low?: boolean; safe?: boolean; lite?: boolean } = {}) {
     try {
-      // with post-processing the canvas only shows the finished picture, so it needs no multisample buffer of its own (saves phone memory)
-      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: direct, powerPreference: 'high-performance' });
+      this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     } catch (e) {
       // iOS can hand out a graphics context that is already dead after its GPU process crashed; only a restart clears it
       let dead = true;
@@ -456,20 +464,13 @@ export class World3D {
     canvas.addEventListener('webglcontextlost', (ev) => { ev.preventDefault(); this.stop(); if (!this.disposed) this.onEvent?.({ type: 'lost' }); });
     canvas.addEventListener('webglcontextrestored', () => { if (this.disposed) return; this.onEvent?.({ type: 'restored' }); this.start(); });
     this.mark('gl');
-    this.lowQ = !!opts.low || direct;
+    this.quality = opts.safe || opts.low ? 0 : 2;
     this.renderer.setPixelRatio(opts.safe ? 1 : opts.low ? 1.25 : FULL_DPR());
     this.renderer.shadowMap.enabled = !opts.safe;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    if (!direct) {
-      const pm = new THREE.PMREMGenerator(this.renderer);
-      this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
-      this.scene.environmentIntensity = 0.35;
-      pm.dispose();
-    }
-    this.bg.set(opts.dark ? '#120d33' : '#ede7ff');
-    this.scene.background = this.bg;
+    this.backdrop(!!opts.dark);
     this.hemi = new THREE.HemisphereLight('#fff6ea', '#9c8fb5', opts.safe ? 1.5 : opts.lite ? 1.25 : 0.7);
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight('#fff1dc', 2.6);
@@ -489,8 +490,8 @@ export class World3D {
     this.rim.position.set(0, 7, -8);
     this.scene.add(this.rim, this.rim.target);
 
-    this.house = buildHouse(kit);
-    this.house.paintCar('#15161b');
+    this.house = buildApartment(baked);
+    enterPlace(baked, true, [0, 0, -0.1], [11.5, 3.2, 7.5], [5.7, 1.4, 3.0]);
     this.scene.add(this.house.root);
     this.collectWalls(this.house.root);
     const dz = this.house.spots.doorA.z;
@@ -507,20 +508,10 @@ export class World3D {
       if (!m.isMesh || !mt) return;
       for (const [tex, out] of [[this.house.tv.tex, this.gz.tv], [this.house.monitor.tex, this.gz.mon]] as const) if (mt.map === tex || mt.emissiveMap === tex) new THREE.Box3().setFromObject(m).getCenter(out);
     });
-    this.quilt = new Quilt(this.house.bed, 0.66);
+    this.camera.layers.enable(1); // the baked surfaces live there
+    this.quilt = new Quilt(this.house.bed, 0.66, baked);
     this.quilt.mesh.userData.id = 'bed';
     this.house.root.add(this.quilt.mesh);
-    // Mitzi the cat and the places she likes to be (up on furniture, and the floor spot she jumps from)
-    const B = this.house.bed;
-    this.cat = new Cat({
-      // measured surfaces (ray-cast): the quilt at the foot of the bed; the free seat between the sofa's arm and
-      // him (x 4.7-5.2, front of the cushions, clear of the throw pillow) where she fits curled up; the strip of desk
-      // between the monitor and the keyboard (z 0.33-0.47), jumped onto from the floor left of his chair
-      bed: { x: B.x0 + 0.42, z: 1.9, y: B.top + 0.045, fromX: B.x0 + 0.42, fromZ: B.z1 + 0.3, face: 200, pose: 'curl', soft: true },
-      couch: { x: 4.9, z: 3.97, y: 0.49, fromX: 4.9, fromZ: 3.4, face: 90, pose: 'curl', soft: true },
-      desk: { x: 7.6, z: 0.4, y: 0.775, fromX: 7.45, fromZ: 1.02, face: 90, pose: 'loaf' },
-    });
-    this.cat.root.visible = false; // Mitzi is out of the world (owner's call): not in the scene, never updated
     this.screens = this.places.home.screens;
     this.carBase.copy(this.house.car.position);
     // headlights for the running car
@@ -533,7 +524,9 @@ export class World3D {
     }
 
     this.avatar = new Human(people, look);
+    this.avatar.onDressed = () => litAll(this.avatar.root);
     this.avatar.root.position.set(4.3, 0, 3.4);
+    litAll(this.avatar.root);
     this.scene.add(this.avatar.root);
     this.shadowBlob = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), new THREE.MeshBasicMaterial({ map: blob(), transparent: true, depthWrite: false, opacity: 0.6 }));
     this.shadowBlob.rotation.x = -Math.PI / 2;
@@ -560,17 +553,6 @@ export class World3D {
     const zt = new THREE.CanvasTexture(zc); zt.colorSpace = THREE.SRGBColorSpace;
     this.zMat = new THREE.SpriteMaterial({ map: zt, transparent: true, depthWrite: false });
 
-    // safe mode skips post-processing and draws straight to the screen
-    if (!direct) {
-      const c = new EffectComposer(this.renderer);
-      if (!opts.low) {
-        this.ao = new N8AOPass(this.scene, this.camera, 2, 2);
-        Object.assign(this.ao.configuration, { aoRadius: 0.5, distanceFalloff: 0.5, intensity: 2.6, halfRes: true, aoSamples: 12, denoiseSamples: 6, gammaCorrection: false });
-        c.addPass(this.ao);
-      } else c.addPass(new RenderPass(this.scene, this.camera));
-      c.addPass(new OutputPass());
-      this.composer = c;
-    }
     this.engine.onState = (s) => this.onEvent?.({ type: 'engine', state: s });
     this.applyTime();
     this.mark('built');
@@ -580,10 +562,13 @@ export class World3D {
   mark(stage: string) { try { localStorage.setItem('world.stage', `${stage}@${((performance.now() - this.born) / 1000).toFixed(1)}s`); } catch { /* ignore */ } }
   private ran = 0;
 
-  static async create(canvas: HTMLCanvasElement, look: HumanLook, urls: { kit: string; people: string }, opts: { dark?: boolean; low?: boolean; safe?: boolean; lite?: boolean } = {}) {
-    const [kit, people] = await preload(urls.kit, urls.people);
+  static async create(canvas: HTMLCanvasElement, look: HumanLook, urls: { home: string; people: string }, opts: { dark?: boolean; low?: boolean; safe?: boolean; lite?: boolean } = {}) {
+    const [people, home] = await preload(urls.home, urls.people);
+    await people.clothes.load(look.body, [look.bottom, look.top]);
     try {
-      return new World3D(canvas, kit, people, look, opts);
+      const w = new World3D(canvas, people, home, look, opts);
+      w.homeUrl = urls.home;
+      return w;
     } catch (e) {
       throw new Error('scene: ' + ((e as Error)?.message || e));
     }
@@ -593,7 +578,6 @@ export class World3D {
     this.w = w;
     this.h = h;
     this.renderer.setSize(w, h, false);
-    this.composer?.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -601,43 +585,80 @@ export class World3D {
   setLook(look: HumanLook) {
     const act = this.avatar.current?.getClip().name;
     this.avatar.setLook(look);
+    litAll(this.avatar.root);
     if (act) this.avatar.play(act, 0);
   }
 
-  setDark(dark: boolean) {
-    this.bg.set(dark ? '#120d33' : '#ede7ff');
+  setDark(dark: boolean) { this.backdrop(dark); }
+  // what the room floats in: the app's own colour at the edges, with a soft light behind the house
+  private bgDark: boolean | null = null;
+  private backdrop(dark: boolean) {
+    if (this.bgDark === dark) return;
+    this.bgDark = dark;
+    const c = document.createElement('canvas');
+    c.width = 96; c.height = 160;
+    const g = c.getContext('2d');
+    (this.scene.background as THREE.Texture | null)?.dispose?.();
+    if (!g) { this.scene.background = this.bg.set(dark ? '#120d33' : '#ede7ff'); return; }
+    g.fillStyle = dark ? '#120d33' : '#ede7ff'; g.fillRect(0, 0, 96, 160);
+    const r = g.createRadialGradient(48, 76, 4, 48, 80, 80);
+    r.addColorStop(0, dark ? 'rgba(74,60,150,0.85)' : 'rgba(255,252,246,0.95)'); r.addColorStop(0.55, dark ? 'rgba(44,34,104,0.45)' : 'rgba(250,244,250,0.55)'); r.addColorStop(1, dark ? 'rgba(18,13,51,0)' : 'rgba(237,231,255,0)');
+    g.fillStyle = r; g.fillRect(0, 0, 96, 160);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    this.scene.background = t;
   }
 
   // lighting follows the real clock
   private applyTime() {
     const d = new Date();
     const hour = this.hourOverride ?? d.getHours() + d.getMinutes() / 60;
-    let night = hour < 6 || hour >= 20 ? 1 : hour >= 18 ? (hour - 18) / 2 : hour < 7 ? 1 - (hour - 6) : 0;
-    if (this.placeId === 'bar') night = 1;
-    if (this.placeId === 'garden') {
-      // the garden is always at golden hour: a low warm sun, a warm sky light, the grass's green bounced up
-      // (a strong warm key against a cooler sky light: the contrast is what reads as golden hour)
-      this.sun.intensity = 3.3; this.sun.color.set('#ffb867');
-      this.hemi.intensity = 0.78; this.hemi.color.set('#cdd5f5'); this.hemi.groundColor.set('#7a8f4f');
-      this.fill.intensity = 0.22; this.fill.userData.base = 0.22;
-      this.night = 0;
+    const night = hour < 6 || hour >= 20 ? 1 : hour >= 18 ? (hour - 18) / 2 : hour < 7 ? 1 - (hour - 6) : 0;
+    if (this.placeId !== 'home') {
+      // one baked light each: golden hour in the garden, lamps in the bar, bright panels in the lab. The real light
+      // here is only the one that gives him his shadow and his edge
+      const g = this.placeId === 'garden', b = this.placeId === 'bar';
+      this.sun.intensity = g ? 2.1 : b ? 0.75 : 0.95; this.sun.color.set(g ? '#ffb873' : b ? '#ffbe80' : '#f4f7ff');
+      this.hemi.intensity = 0.3; this.fill.intensity = g ? 0.5 : 0.25; this.fill.color.set(g ? '#ffe2c0' : '#ffffff');
+      this.rim.intensity = g ? 0.5 : b ? 0.8 : 0.4; this.rim.color.set(g ? '#ffd9a8' : b ? '#ff7cc0' : '#e6f0ff');
+      this.night = b ? 1 : 0;
       for (const l of this.house.lamps) l.userData.target = 0;
       return;
     }
     this.hemi.groundColor.set('#9c8fb5');
-    if (this.placeId === 'work') night = 0;
     const dusk = hour >= 17 && hour < 20 ? 1 - Math.abs(hour - 18.5) / 1.5 : 0;
-    this.sun.intensity = 2.6 * (1 - night * 0.75);
-    this.sun.color.set(dusk > 0.3 ? '#ffd2a8' : '#fff1dc');
-    this.hemi.intensity = 0.7 * (1 - night * 0.45);
-    this.hemi.color.set(night > 0.5 ? '#c9c4ff' : '#fff6ea');
-    this.fill.intensity = 0.5 * (1 - night * 0.6);
+    // the room's own light is baked; here only its tint by the hour, and the one real light that lets whoever
+    // moves cast a shadow and stand out from the wall behind
+    const morning = hour >= 6 && hour < 9 ? 1 - (hour - 6) / 3 : 0, warm = Math.max(dusk, morning * 0.6), day = 1 - night;
+    this.dayTint.setRGB(1, 1, 1).lerp(new THREE.Color(1.06, 0.80, 0.56), warm).multiplyScalar(day * (1 - 0.35 * dusk)).add(new THREE.Color(0.200, 0.186, 0.222).multiplyScalar(night));
+    this.sun.intensity = 1.15 * day + 0.1; this.sun.color.set(warm > 0.3 ? '#ffd2a0' : '#fff0dc');
+    this.hemi.intensity = 0.4 + 0.75 * night;
+    this.fill.intensity = 1.5 * night; this.fill.color.set('#ffcf9e'); this.rim.intensity = 0.55 * day + 0.2; this.rim.color.set(night > 0.5 ? '#8f9bff' : '#fff2e0');
     // lamps on in the evening; when he falls asleep they go out (only a dim glow stays)
     // (the lamps ease toward this in stepFurniture, so going out when he falls asleep is a 0.4 s fade, not a cut)
     for (const l of this.house.lamps) l.userData.target = night * 2.2 * (this.wasAsleep ? 0 : 1);
     this.night = night;
-    this.fill.userData.base = this.fill.intensity;
     this.house.setTime(night > 0.5 ? 'night' : dusk > 0.3 ? 'dusk' : 'day');
+  }
+
+  // the light of the moment for everything baked: daylight by the hour, the lamps as far as they are lit
+  private lastMix = '';
+  private sunIn = 1;
+  private dayTint = new THREE.Color(1, 1, 1);
+  private mixLight() {
+    if (this.placeId !== 'home') {
+      // under the pergola's leaves or in a wall's shadow the sun does not reach him: the probes know where that is
+      if (this.placeId === 'garden') { const p = this.avatar.root.position, v = lightAt(p.x, 1.2, p.z, GARDEN_SUN); this.sunIn += (THREE.MathUtils.clamp(v / 1.5, 0.06, 1) - this.sunIn) * 0.12; this.sun.intensity = 2.1 * this.sunIn; }
+      return;
+    }
+    const on = THREE.MathUtils.clamp(this.house.lamps[0].intensity / 2.2, 0, 1);
+    LIGHT.uDay.value.copy(this.dayTint);
+    LIGHT.uNight.value.setRGB(2.35 * on, 2.22 * on, 2.0 * on);
+    LIGHT.uShade.value.setRGB(1.5 * on, 1.02 * on, 0.58 * on);
+    const dl = this.dayTint.r * 0.35 + this.dayTint.g * 0.45 + this.dayTint.b * 0.2;
+    LIGHT.uEnvMix.value.set(dl, on * 2.2);
+    const key = `${this.dayTint.r.toFixed(3)},${this.dayTint.b.toFixed(3)},${on.toFixed(2)}`;
+    if (key !== this.lastMix) { this.lastMix = key; mixProbes(); }
   }
 
   // ---------- input ----------
@@ -933,7 +954,7 @@ export class World3D {
     const hand = this.avatar.bones.get('hand_r');
     if (!hand) return;
     let o: THREE.Object3D;
-    if (kind === 'burger') o = this.kit.get('burger', 0.13);
+    if (kind === 'burger') o = this.baked.dyn.get('burger')!.clone(true);
     else if (kind === 'shaker') {
       const g = new THREE.Group();
       const st = new THREE.MeshStandardMaterial({ color: '#d6d9e0', metalness: 0.95, roughness: 0.18 });
@@ -970,6 +991,7 @@ export class World3D {
     else { o.position.copy(hold.pos); o.quaternion.copy(hold.quat); }
     hand.add(o);
     o.traverse((m) => { m.castShadow = true; });
+    litAll(o);
     this.prop = o;
     o.userData.kind = kind;
     this.avatar.held = kind === 'cig' ? null : o;
@@ -978,26 +1000,50 @@ export class World3D {
   }
 
   // ---------- places ----------
+  /** fetch the other places quietly, one after the other, so going there is instant */
+  homeUrl = '';
+  private warmUp() { (async () => { for (const id of ['garden', 'work', 'bar'] as PlaceId[]) { if (this.disposed) return; await morePlace(this.homeUrl, id).catch(() => {}); } })(); }
+  private going: PlaceId | null = null;
+  private ready = new Map<PlaceId, BakedPlace>();
   setPlace(id: PlaceId, label = '', present = true) {
+    if (id === this.placeId) { if (this.going) { this.going = null; this.onEvent?.({ type: 'loading', on: false }); } return; }
+    if (id !== 'home' && !this.ready.has(id)) {
+      // not here yet: he stays where he is until the place has arrived
+      this.going = id;
+      this.onEvent?.({ type: 'loading', on: true });
+      const go = () => morePlace(this.homeUrl, id);
+      go().catch(go).then((B) => { this.ready.set(id, B); if (this.going !== id || this.disposed) return; this.going = null; this.setPlace(id, label, present); this.onEvent?.({ type: 'loading', on: false }); },
+        (e) => { if (this.going === id) { this.going = null; this.onEvent?.({ type: 'error', message: String(e?.message || e) }); } });
+      return;
+    }
+    this.going = null;
     if (!this.places[id]) {
-      const p: Place & { fog?: THREE.Fog; mask?: (x: number, z: number) => boolean } = id === 'work' ? buildWork(this.kit, label) : id === 'garden' ? buildGarden(this.kit, label) : buildBar(this.kit, label);
-      // everything opaque casts and takes shadows, except what was marked not to cast (grass, small parts)
-      p.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.Material).transparent) { m.castShadow = !m.userData.noCast; m.receiveShadow = true; } });
+      const B = this.ready.get(id)!;
+      const p: Place & { fog?: THREE.Fog; mask?: (x: number, z: number) => boolean } = id === 'work' ? buildWork(B, label) : id === 'garden' ? buildGarden(B) : buildBar(B, label);
       this.places[id] = { root: p.root, spots: p.spots, width: p.width, nav: new Nav(p.width, p.depth, p.blocks, [], p.mask), screens: p.screens, night: p.night, fog: p.fog, blocks: p.blocks };
     }
+    // the pictures only the place he leaves uses go off the graphics memory (they come back by themselves)
+    for (const t of (this.placeId === 'home' ? this.baked : this.ready.get(this.placeId)!).own) t.dispose();
     const cur = this.places[this.placeId]!;
     const next = this.places[id]!;
     if (cur.root !== next.root) { this.scene.remove(cur.root); this.scene.add(next.root); this.collectWalls(next.root); }
-    this.spanS = -1; this.spanT = -1; this.yaw = 0; this.pitch = THREE.MathUtils.degToRad(34);
+    this.spanS = -1; this.spanT = -1; this.yaw = 0; this.pitch = THREE.MathUtils.degToRad(id === 'bar' ? 20 : id === 'work' ? 28 : 34);
     if (id !== 'home') this.engine.stop();
     for (const l of this.headlights) l.visible = id === 'home';
     this.placeId = id;
     this.scene.fog = next.fog ?? null; // the garden's haze; indoors none
+    const lift = id === 'bar' ? 2.3 : id === 'work' ? 1.12 : 1; // the bar's lamps are few and warm: the eye opens up to them
+    LIGHT.uDay.value.setRGB(lift, lift, lift); LIGHT.uNight.value.setRGB(0, 0, 0); LIGHT.uEnvMix.value.set(id === 'bar' ? 1.7 : 1, 0); LIGHT.uTv.value.setRGB(0, 0, 0);
+    if (id === 'home') enterPlace(this.baked, true, [0, 0, -0.1], [11.5, 3.2, 7.5], [5.7, 1.4, 3.0]);
+    else if (id === 'garden') { enterPlace(this.ready.get(id)!, false, [-400, -2, -400], [430, 400, 430], [13, 1.4, 5]); LIGHT.uShade.value.setRGB(1.7, 1.2, 0.62); }
+    else { enterPlace(this.ready.get(id)!, false, [0, 0, -0.1], [9, 3.4, 8], [4.5, 1.5, 3.3]); LIGHT.uShade.value.setRGB(1.5, 1.02, 0.58); }
+    this.lastMix = '';
     this.roof = next.root.getObjectByName('pergola-roof') ?? null;
     this.roofMats = [];
     this.roof?.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if ((o as THREE.Mesh).isMesh && m && !this.roofMats.includes(m)) this.roofMats.push(m); });
     this.roofA = 1;
-    this.inField = false;
+    this.gardenPart = -1; this.pitchT = null;
+    if (id === 'garden') this.pitch = THREE.MathUtils.degToRad(11);
     this.nav = next.nav;
     this.width = next.width;
     this.screens = next.screens;
@@ -1055,14 +1101,16 @@ export class World3D {
   gas(on: boolean) { this.engine.throttle = on ? 1 : 0; }
 
   // ---------- per-frame ----------
+  private warm = false;
   start() {
     cancelAnimationFrame(this.raf);
+    if (!this.warm) { this.warm = true; setTimeout(() => this.warmUp(), 5000); }
     const loop = (now: number) => {
       const dt = Math.min(0.05, (now - (this.last || now)) / 1000);
       this.last = now;
       try {
         this.step(dt);
-        if (this.composer) this.composer.render(dt); else this.renderer.render(this.scene, this.camera);
+        this.renderer.render(this.scene, this.camera);
       } catch (e) {
         // never die silently: stop and tell the screen what broke
         this.onEvent?.({ type: 'error', message: 'frame: ' + ((e as Error)?.message || e) });
@@ -1072,7 +1120,7 @@ export class World3D {
       if (this.ran < 2) { this.ran++; this.mark(this.ran === 1 ? 'frame1' : 'frame2'); }
       else if (this.ran === 2 && performance.now() - this.born > 6000) { this.ran = 3; this.mark('running'); }
       this.fpsT += dt;
-      if (this.fpsT > 2) { this.fps = this.frames / this.fpsT; this.frames = 0; this.fpsT = 0; if (this.fps < 34 && !this.lowQ) this.setLow(true); }
+      if (this.fpsT > 2) { this.fps = this.frames / this.fpsT; this.frames = 0; this.fpsT = 0; this.slow = this.fps < 40 ? this.slow + 1 : 0; if (this.slow >= 2 && this.quality > 0) { this.slow = 0; this.setQuality(this.quality - 1); } }
       this.raf = requestAnimationFrame(loop);
     };
     this.raf = requestAnimationFrame(loop);
@@ -1135,7 +1183,8 @@ export class World3D {
       av.footOn = r.visible && !av.lying && !this.bedMove && r.position.y === 0 && !glide && (this.activity === 'walk' || clip === 'Idle_Calm') ? 1 : 0;
       av.footHold = clip === 'Idle_Calm';
     }
-    this.avatar.gazeAt = this.gazeTarget(dt);
+    this.avatar.gazeAt = this.gazeTarget();
+    this.avatar.eyesShut = this.activity === 'sleep' && this.avatar.lying;
     this.avatar.update(dt);
     this.shadowBlob.position.set(r.position.x, 0.012, r.position.z);
     this.shadowBlob.visible = r.visible && this.activity !== 'sleep';
@@ -1152,6 +1201,8 @@ export class World3D {
       car.rotation.z = Math.sin(this.t * 31) * amp * 0.6;
     } else car.rotation.z = 0;
     for (const l of this.headlights) l.intensity += ((running ? 18 : 0) - l.intensity) * Math.min(1, dt * 6);
+    LIGHT.uTime.value = this.t;
+    LIGHT.uCar.value += ((running ? 1 : 0) - LIGHT.uCar.value) * Math.min(1, dt * 6);
     if (running && Math.random() < dt * (6 + rpmK * 30)) {
       const m = new THREE.Sprite(this.puffMat.clone());
       const back = car.position.x - 2.25;
@@ -1183,7 +1234,7 @@ export class World3D {
     }
     // camera: follow the avatar (or show the whole place); the player can orbit and pinch
     const W = this.width;
-    const full = W + 1.5, close = Math.min(4.8, W + 0.6);
+    const full = W + 1.5, close = Math.min(4.3, W + 0.6);
     if (this.spanT < 0) this.spanT = this.zoom >= 0.5 ? close : full;
     if (this.spanS < 0) this.spanS = this.spanT;
     const k = (r: number) => 1 - Math.exp(-dt * r); // frame-rate independent easing
@@ -1211,16 +1262,16 @@ export class World3D {
     const cp = Math.cos(this.pitchS), sp = Math.sin(this.pitchS);
     this.camera.position.set(cx + Math.sin(this.yawS) * cp * dist, ty + sp * dist, tz + Math.cos(this.yawS) * cp * dist);
     this.camera.lookAt(cx, ty, tz);
+    // the evening haze begins behind him, however far the camera stands
+    const fog = this.scene.fog as THREE.Fog | null;
+    if (fog) { fog.near = dist + 16; fog.far = dist + 125; }
     // walls standing between the camera and the avatar turn see-through
     const cam = this.camera.position;
     for (const f of this.fade) {
       const across = (cam.x - f.x) * (cx - f.x) < 0;
-      let hide = false;
-      if (across) {
-        const yAt = ((f.x - cx) / (cam.x - cx)) * cam.y; // height of the line from the avatar's feet to the camera, where it crosses the wall
-        hide = yAt < WALL + 0.25;
-      }
-      const a = hide ? 0.14 : 1;
+      // (also when the camera is just inside but out in front: the wall's end would stand right before it)
+      const hide = across || (cam.z > D && Math.abs(cam.x - f.x) < 0.8);
+      const a = hide ? 0.10 : 1;
       f.a += (a - f.a) * k(10);
       const see = f.a < 0.985;
       for (const m of f.mats) {
@@ -1228,27 +1279,34 @@ export class World3D {
         m.opacity = see ? f.a : 1;
         m.depthWrite = !see;
       }
-      f.mesh.castShadow = !see;
+      if (!f.mesh.userData.baked) f.mesh.castShadow = !see;
     }
-    // stepping into the flower field lowers the camera so the open sky shows; back in the garden it rises again
-    // (only at the crossing: the player can still tilt the view any way afterwards)
+    // outdoors the camera comes down to him: low under the pergola (so its beams and lights hang over him), a little
+    // higher on the lawn, and low again in the field, where the sky opens. Only when he crosses from one to the
+    // other: in between, the player tilts the view as he likes
     if (this.placeId === 'garden') {
-      const inF = this.avatar.root.position.x > 12.6;
-      if (inF !== this.inField) { this.inField = inF; this.pitch = THREE.MathUtils.degToRad(inF ? 17 : 34); }
+      const p = this.avatar.root.position, A = this.roof?.userData.area;
+      const part = p.x > 12.6 ? 2 : A && p.x > A.x0 && p.x < A.x1 && p.z > A.z0 && p.z < A.z1 ? 1 : 0;
+      if (part !== this.gardenPart && !(this.spanT > 9)) { this.gardenPart = part; this.pitchT = THREE.MathUtils.degToRad([21, 11, 9.5][part]); }
+      if (this.pitchT !== null) {
+        this.pitch += (this.pitchT - this.pitch) * (1 - Math.exp(-dt * 2.2));
+        if (Math.abs(this.pitchT - this.pitch) < 0.004) this.pitchT = null;
+      }
     }
     // the pergola's roof fades while he is under it (its shadow stays)
     if (this.roof) {
       const A = this.roof.userData.area, p = this.avatar.root.position;
-      const under = this.avatar.root.visible && p.x > A.x0 && p.x < A.x1 && p.z > A.z0 && p.z < A.z1;
-      this.roofA += ((under ? 0.12 : 1) - this.roofA) * (1 - Math.exp(-dt * 6));
+      const under = this.avatar.root.visible && p.x > A.x0 && p.x < A.x1 && p.z > A.z0 && p.z < A.z1 && this.pitch > 0.33;
+      this.roofA += ((under ? 0 : 1) - this.roofA) * (1 - Math.exp(-dt * 6));
       const see = this.roofA < 0.985;
+      this.roof.visible = this.roofA > 0.015;
       for (const m of this.roofMats) {
         if (m.transparent !== see) { m.transparent = see; m.needsUpdate = true; }
         m.opacity = see ? this.roofA : 1;
         m.depthWrite = !see;
       }
     }
-    if (this.placeId === 'garden') { this.sun.position.set(cx + GARDEN_SUN.x * 12, GARDEN_SUN.y * 12, 3 + GARDEN_SUN.z * 12); this.sun.target.position.set(cx, 0, 3); }
+    if (this.placeId === 'garden') { this.sun.position.set(cx + GARDEN_SUN.x * 14, GARDEN_SUN.y * 14, 3 + GARDEN_SUN.z * 14); this.sun.target.position.set(cx, 0, 3); }
     else { this.sun.position.set(cx - 5, 11, 9); this.sun.target.position.set(cx, 0, 2); }
     this.rim.position.set(cx + 2, 7, -8);
     this.rim.target.position.set(cx, 0.8, 3);
@@ -1286,15 +1344,6 @@ export class World3D {
       if (x >= 1) { this.bedMove = null; b.then(); }
     }
     this.quilt.update(dt);
-    // Mitzi
-    if (this.placeId === 'home' && this.cat.root.visible) {
-      const nav = this.nav;
-      this.cat.update(dt, {
-        t: this.t, avatar: r.position, activity: this.present && r.visible ? this.activity : 'sit', lying: a.lying,
-        path: (ax, az, bx, bz) => nav.path(ax, az, bx, bz),
-        free: (x, z) => { const [c, rr] = nav.cell(x, z); return nav.free(c, rr); },
-      });
-    }
     // asleep: little z's float up, and the lamps go out
     const asleep = this.activity === 'sleep' && a.lying;
     if (asleep && Math.random() < dt * 0.55) {
@@ -1311,19 +1360,15 @@ export class World3D {
     for (const l of this.house.lamps) if (l.userData.target !== undefined) l.intensity += (l.userData.target - l.intensity) * lk;
     for (const gl of this.house.glows) {
       const on = THREE.MathUtils.clamp(gl.light.intensity / gl.max, 0, 1);
-      (gl.halo.material as THREE.SpriteMaterial).opacity = on * 0.6;
-      if (gl.shade) gl.shade.emissiveIntensity = on * 0.85;
-      (gl.pool.material as THREE.MeshBasicMaterial).opacity = on * 0.55;
-      gl.halo.visible = gl.pool.visible = on > 0.01;
+      (gl.halo.material as THREE.SpriteMaterial).opacity = on * 0.42 * (gl.k ?? 1);
+      gl.halo.visible = on > 0.01;
     }
-    // the TV at night throws a cool, flickering light on him (no new light: the front fill light takes it on)
-    const tvOn = this.placeId === 'home' && this.activity === 'tv' && this.night > 0.5;
-    const base = (this.fill.userData.base as number) ?? this.fill.intensity;
-    const flick = 0.42 + 0.12 * Math.sin(this.t * 4.4) + 0.06 * Math.sin(this.t * 8.2 + 1.3);
-    const ft = tvOn ? flick : base;
-    this.fill.intensity += (ft - this.fill.intensity) * (1 - Math.exp(-dt * 6));
+    this.mixLight();
+    // the TV throws its cool, flickering light into the room (every baked and lit surface near it takes it)
+    const tvOn = this.placeId === 'home' && this.activity === 'tv';
     this.tvMix += ((tvOn ? 1 : 0) - this.tvMix) * (1 - Math.exp(-dt * 3));
-    this.fill.color.copy(this.fillWhite).lerp(this.tvBlue, this.tvMix);
+    const flick = (0.8 + 0.16 * Math.sin(this.t * 4.4) + 0.09 * Math.sin(this.t * 8.2 + 1.3) + 0.05 * Math.sin(this.t * 21)) * this.tvMix * (0.25 + 0.75 * this.night);
+    LIGHT.uTv.value.setRGB(1.0 * flick, 1.45 * flick, 2.3 * flick);
     // cooking: shake the pan, glow, brown the patty, steam; done after ~10 s
     const st = this.house.stove;
     const cooking = this.activity === 'cook' && this.armMode === 'cook' && this.cookT >= 0;
@@ -1425,35 +1470,16 @@ export class World3D {
       if (this.bites >= 4) { this.setProp(null); this.armMode = 'none'; this.after(2.5, () => { if (this.activity === 'eat') this.stand(); }); }
     }
   }
-  // ---- where he looks (C2, gaze only): at what he is doing, and at Mitzi when she moves near him ----
-  private gz = { tv: new THREE.Vector3(5.4, 1.5, 0.1), mon: new THREE.Vector3(7.9, 1.05, 0.3), pt: new THREE.Vector3(), cat: new THREE.Vector3(), catLast: new THREE.Vector3(), catV: 0, catUntil: -1, catNext: 0 };
-  private gazeTarget(dt: number): THREE.Vector3 | null {
-    const G = this.gz, r = this.avatar.root, act = this.activity;
-    if (!r.visible || this.placeId !== 'home' || this.bedMove || this.avatar.lying) { G.catUntil = -1; return null; }
-    // Mitzi's head, and how fast she is going (eased)
-    this.cat.root.getWorldPosition(G.cat); G.cat.y += 0.24;
-    if (dt > 0) G.catV += (G.cat.distanceTo(G.catLast) / dt - G.catV) * (1 - Math.exp(-dt / 0.2));
-    G.catLast.copy(G.cat);
-    // what he is doing
-    let task: THREE.Vector3 | null = null;
-    if (act === 'tv') task = G.tv;
-    else if (act === 'type' && this.armMode === 'type') task = G.mon;
-    else if (act === 'cook' && this.armMode === 'cook') task = this.house.stove.pan.getWorldPosition(G.pt);
-    else if (act === 'eat' && this.armMode === 'eat') { const P = this.house.spots.plate; task = G.pt.set(P.x, P.y ?? 0.78, P.z); }
-    // Mitzi: within 2 m and moving, while he is standing about or sitting; a glance holds 1.5-4 s, then at least
-    // 1.5 s back on what he was doing
-    // (standing: only in the calm idle, never while a clip moves him, like getting up from a chair)
-    const clip = this.avatar.current?.getClip().name;
-    const calm = (act === 'idle' && clip === 'Idle_Calm') || act === 'sit' || act === 'tv' || act === 'drink';
-    // ...and only where he can see her by turning his head (not behind him)
-    const inView = Math.abs(Math.atan2(Math.sin(Math.atan2(G.cat.x - r.position.x, G.cat.z - r.position.z) - r.rotation.y), Math.cos(Math.atan2(G.cat.x - r.position.x, G.cat.z - r.position.z) - r.rotation.y))) < THREE.MathUtils.degToRad(75);
-    const near = inView && Math.hypot(G.cat.x - r.position.x, G.cat.z - r.position.z) < 2;
-    if (G.catUntil < 0 && calm && near && G.catV > 0.15 && this.t >= G.catNext && this.cat.root.visible) G.catUntil = this.t + 1.5 + Math.random() * 2.5;
-    if (G.catUntil >= 0) {
-      if (this.t < G.catUntil && calm && Math.hypot(G.cat.x - r.position.x, G.cat.z - r.position.z) < 2.6) return G.cat;
-      G.catNext = this.t + 1.5; G.catUntil = -1;
-    }
-    return task;
+  // ---- where he looks: at what he is doing ----
+  private gz = { tv: new THREE.Vector3(5.4, 1.5, 0.1), mon: new THREE.Vector3(7.9, 1.05, 0.3), pt: new THREE.Vector3() };
+  private gazeTarget(): THREE.Vector3 | null {
+    const G = this.gz, act = this.activity;
+    if (!this.avatar.root.visible || this.placeId !== 'home' || this.bedMove || this.avatar.lying) return null;
+    if (act === 'tv') return G.tv;
+    if (act === 'type' && this.armMode === 'type') return G.mon;
+    if (act === 'cook' && this.armMode === 'cook') return this.house.stove.pan.getWorldPosition(G.pt);
+    if (act === 'eat' && this.armMode === 'eat') { const P = this.house.spots.plate; return G.pt.set(P.x, P.y ?? 0.78, P.z); }
+    return null;
   }
   private armMode: 'none' | 'type' | 'eat' | 'cook' = 'none';
   private want = new THREE.Vector3();
@@ -1462,11 +1488,9 @@ export class World3D {
   private roof: THREE.Object3D | null = null;
   private roofMats: THREE.Material[] = [];
   private roofA = 1;
-  private inField = false;
+  private gardenPart = -1; // where in the garden he is: 0 lawn, 1 under the pergola, 2 the field
+  private pitchT: number | null = null; // the tilt the camera is on its way to by itself
   private tvMix = 0;
-  private tvBlue = new THREE.Color('#8fb6ff');
-  private fillWhite = new THREE.Color('#dfe6ff');
-  petCat() { this.cat.pet(); }
   private cookT = -1;
   private doorA = 0; // the garage door leaf: 0 closed .. 1 open
   private roll = 0; // the roll-up door
@@ -1540,7 +1564,6 @@ export class World3D {
       m.dispose();
     });
     this.scene.environment?.dispose();
-    this.composer?.dispose();
     this.renderer.dispose();
     // hand the graphics memory back to the phone right away instead of waiting for garbage collection
     this.renderer.forceContextLoss();

@@ -183,3 +183,20 @@ export function dispose(o: THREE.Object3D) {
 
 // iPhone/iPad (including iPads that report themselves as Macs)
 export const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+// Soft round contact shadow used under furniture and the avatar.
+let blobTex: THREE.Texture | null = null;
+export function blob() {
+  if (blobTex) return blobTex;
+  const S = 128;
+  const c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d')!;
+  const grd = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  grd.addColorStop(0, 'rgba(0,0,0,0.5)');
+  grd.addColorStop(0.55, 'rgba(0,0,0,0.22)');
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, S, S);
+  blobTex = new THREE.CanvasTexture(c);
+  return blobTex;
+}

@@ -1,8 +1,10 @@
-// The avatar: Quaternius' Universal Base Characters (CC0) with modern clothes grown from the body itself,
+// The avatar: Quaternius' Universal Base Characters (CC0) in clothes tailored for them (clothes.ts),
 // recoloured skin and hair, and the Universal Animation Library (CC0) clips plus a few hand-made poses.
 import * as THREE from 'three';
 import { clone as skClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+
+import { Wardrobe } from './clothes';
 
 export type Body = 'm' | 'f';
 export type Top = 'tee' | 'longsleeve' | 'hoodie' | 'tank' | 'polo';
@@ -26,42 +28,8 @@ export type Sources = {
   bodies: Record<Body, THREE.Object3D>;
   hair: Record<string, THREE.Object3D>;
   clips: THREE.AnimationClip[];
+  clothes: Wardrobe;
 };
-
-const fabricTex = new Map<string, THREE.Texture>();
-// A tiny tiling knit / denim texture so clothes don't read as plastic.
-function weave(kind: 'knit' | 'denim') {
-  const hit = fabricTex.get(kind);
-  if (hit) return hit;
-  const S = 128;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, S, S);
-  if (kind === 'denim') {
-    for (let i = -S; i < S * 2; i += 3) {
-      g.strokeStyle = `rgba(0,0,0,${0.07 + Math.random() * 0.05})`;
-      g.lineWidth = 1.2;
-      g.beginPath(); g.moveTo(i, 0); g.lineTo(i + S, S); g.stroke();
-    }
-    for (let k = 0; k < 500; k++) { g.fillStyle = `rgba(255,255,255,${Math.random() * 0.18})`; g.fillRect(Math.random() * S, Math.random() * S, 1, 2); }
-  } else {
-    for (let y = 0; y < S; y += 2) for (let x = 0; x < S; x += 2) {
-      const v = 235 + Math.random() * 20;
-      g.fillStyle = `rgb(${v},${v},${v})`;
-      g.fillRect(x, y, 2, 2);
-    }
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(10, 10);
-  t.colorSpace = THREE.SRGBColorSpace;
-  fabricTex.set(kind, t);
-  return t;
-}
-
-type Garment = 'top' | 'bottom' | 'shoe';
 
 // Body landmarks in the bind (T) pose, in metres.
 function landmarks(mesh: THREE.SkinnedMesh) {
@@ -71,359 +39,6 @@ function landmarks(mesh: THREE.SkinnedMesh) {
   return { sh: at('upperarm_l'), el: at('lowerarm_l'), wr: at('hand_l'), hip: at('pelvis'), kn: at('calf_l'), an: at('foot_l'), ball: at('ball_l'), neck: at('neck_01'), sp3: at('spine_03') };
 }
 
-// Which bones a garment's shell is grown over. The exact hem lines are cut in the shader, so this can be generous.
-const GROW: Record<Garment, RegExp> = {
-  top: /spine|clavicle|upperarm|lowerarm|neck|pelvis|thigh/,
-  bottom: /pelvis|thigh|calf|spine_01/,
-  shoe: /foot|ball|calf/,
-};
-
-function hems(g: Garment, look: HumanLook, L: ReturnType<typeof landmarks>) {
-  // x: sleeve end (|x| beyond is cut); y0: lowest kept; y1: highest kept; neck: collar height
-  const arm = (k: number) => Math.abs(L.sh.x) + (Math.abs(L.el.x) - Math.abs(L.sh.x)) * k;
-  if (g === 'top') {
-    const sleeve = look.top === 'tank' ? Math.abs(L.sh.x) * 0.72 : look.top === 'tee' || look.top === 'polo' ? arm(0.5) : Math.abs(L.wr.x) - 0.035;
-    return new THREE.Vector4(sleeve, L.hip.y + (look.top === 'hoodie' ? -0.01 : 0.02), L.neck.y - 0.03, look.top === 'tank' ? 0.06 : look.top === 'polo' ? 0.0 : 0.012);
-  }
-  if (g === 'bottom') {
-    const low = look.bottom === 'shorts' ? L.kn.y + 0.1 : L.an.y + 0.02;
-    return new THREE.Vector4(99, low, L.hip.y + 0.06, 0);
-  }
-  return new THREE.Vector4(99, -1, L.an.y + 0.03, 0);
-}
-
-function shell(body: THREE.SkinnedMesh, g: Garment, look: HumanLook, offset: number, mat: THREE.MeshStandardMaterial, L: ReturnType<typeof landmarks>, colorFn?: (y: number) => THREE.Color) {
-  const src = body.geometry as THREE.BufferGeometry;
-  const idx = src.index!;
-  const si = src.getAttribute('skinIndex') as THREE.BufferAttribute;
-  const sw = src.getAttribute('skinWeight') as THREE.BufferAttribute;
-  const names = body.skeleton.bones.map((b) => b.name);
-  const p = (src.getAttribute('position') as THREE.BufferAttribute).clone();
-  const nrm = src.getAttribute('normal') as THREE.BufferAttribute;
-  body.updateMatrixWorld(true);
-  const bindPos = new Float32Array(p.count * 3);
-  const grow = new Uint8Array(p.count);
-  const v = new THREE.Vector3();
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i).applyMatrix4(body.matrixWorld);
-    bindPos.set([v.x, v.y, v.z], i * 3);
-    let best = 0, bw = -1;
-    for (let k = 0; k < 4; k++) { const w = sw.getComponent(i, k); if (w > bw) { bw = w; best = si.getComponent(i, k); } }
-    grow[i] = GROW[g].test(names[best] || '') ? 1 : 0;
-  }
-  const hb = hems(g, look, L);
-  const inBox = (i: number) => g === 'top' && Math.abs(bindPos[i * 3]) < hb.x + 0.04 && bindPos[i * 3 + 1] > hb.y - 0.05 && bindPos[i * 3 + 1] < hb.z + 0.1;
-  const tri: number[] = [];
-  for (let i = 0; i < idx.count; i += 3) {
-    const a = idx.getX(i), b = idx.getX(i + 1), c = idx.getX(i + 2);
-    if (grow[a] + grow[b] + grow[c] >= 1 || (inBox(a) && inBox(b) && inBox(c))) tri.push(a, b, c);
-  }
-  // vertices on the same spot (UV seams) must move together or the shell cracks
-  const key = (i: number) => `${p.getX(i).toFixed(4)},${p.getY(i).toFixed(4)},${p.getZ(i).toFixed(4)}`;
-  const acc = new Map<string, THREE.Vector3>();
-  const keys: string[] = [];
-  for (let i = 0; i < p.count; i++) { const k = key(i); keys.push(k); const s = acc.get(k) || new THREE.Vector3(); s.x += nrm.getX(i); s.y += nrm.getY(i); s.z += nrm.getZ(i); acc.set(k, s); }
-  // relax the shape so cloth hides the anatomy underneath (Laplacian smoothing on welded vertices)
-  const ids = new Map<string, number>();
-  const wid = keys.map((k) => { let n = ids.get(k); if (n === undefined) { n = ids.size; ids.set(k, n); } return n; });
-  const W = ids.size;
-  const P = new Float32Array(W * 3);
-  for (let i = 0; i < p.count; i++) P.set([p.getX(i), p.getY(i), p.getZ(i)], wid[i] * 3);
-  const nb: Set<number>[] = Array.from({ length: W }, () => new Set<number>());
-  for (let t = 0; t < tri.length; t += 3) {
-    const a = wid[tri[t]], b = wid[tri[t + 1]], c = wid[tri[t + 2]];
-    nb[a].add(b).add(c); nb[b].add(a).add(c); nb[c].add(a).add(b);
-  }
-  const iters = g === 'shoe' ? 6 : g === 'bottom' ? 3 : 8;
-  const P0 = P.slice();
-  for (let it = 0; it < iters; it++) {
-    const Q = P.slice();
-    for (let w = 0; w < W; w++) {
-      if (!nb[w].size) continue;
-      let x = 0, y = 0, z = 0;
-      nb[w].forEach((o) => { x += P[o * 3]; y += P[o * 3 + 1]; z += P[o * 3 + 2]; });
-      const k = 1 / nb[w].size, lam = 0.55;
-      Q[w * 3] += (x * k - P[w * 3]) * lam; Q[w * 3 + 1] += (y * k - P[w * 3 + 1]) * lam; Q[w * 3 + 2] += (z * k - P[w * 3 + 2]) * lam;
-    }
-    P.set(Q);
-  }
-  // the shirt may smooth outward over hollows but sink only a little over the bulges (shoulders, the seat), or what
-  // is underneath (skin, the trousers' waist) shows through it
-  if (g === 'top') {
-    const N = new Float32Array(W * 3);
-    const BY = new Float32Array(W);
-    for (let i = 0; i < p.count; i++) { const a = acc.get(keys[i])!; N.set([a.x, a.y, a.z], wid[i] * 3); BY[wid[i]] = bindPos[i * 3 + 1]; }
-    for (let w = 0; w < W; w++) {
-      const l = Math.hypot(N[w * 3], N[w * 3 + 1], N[w * 3 + 2]) || 1;
-      const nx = N[w * 3] / l, ny = N[w * 3 + 1] / l, nz = N[w * 3 + 2] / l;
-      const d = (P[w * 3] - P0[w * 3]) * nx + (P[w * 3 + 1] - P0[w * 3 + 1]) * ny + (P[w * 3 + 2] - P0[w * 3 + 2]) * nz;
-      // over the chest it may sink 12 mm (that hides the muscles); toward the hem, over the trousers' waist, not at all
-      const lim = -0.012 * THREE.MathUtils.smoothstep(BY[w], hb.y + 0.06, hb.y + 0.2);
-      if (d < lim) { const k = d - lim; P[w * 3] -= k * nx; P[w * 3 + 1] -= k * ny; P[w * 3 + 2] -= k * nz; }
-    }
-  }
-  for (let i = 0; i < p.count; i++) {
-    const s = acc.get(keys[i])!.clone().normalize();
-    const w = wid[i];
-    let off = offset;
-    if (g === 'top') {
-      const by = bindPos[i * 3 + 1], bx = Math.abs(bindPos[i * 3]);
-      const chest = L.neck.y - 0.22;
-      if (bx < Math.abs(L.sh.x)) off += 0.011 * THREE.MathUtils.smoothstep(chest - by, 0, chest - hb.y) * (s.z > 0 ? 1 : 0.6); // hangs off the belly
-      if (bx > Math.abs(L.sh.x)) off += 0.01 * THREE.MathUtils.smoothstep(bx, hb.x - 0.07, hb.x); // the sleeve opens toward its end
-      if (bx < Math.abs(L.sh.x)) off += 0.009 * (1 - THREE.MathUtils.smoothstep(by, hb.y, hb.y + 0.09)); // the hem sits over the trousers' waist
-      if (bx < 0.07 && s.z < 0) off += 0.012 * (1 - THREE.MathUtils.smoothstep(by, hb.y, hb.y + 0.14)) * (1 - bx / 0.07); // bridges the small of the back
-    }
-    p.setXYZ(i, P[w * 3] + s.x * off, P[w * 3 + 1] + s.y * off, P[w * 3 + 2] + s.z * off);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', p);
-  geo.setAttribute('normal', nrm.clone());
-  geo.setAttribute('uv', src.getAttribute('uv'));
-  geo.setAttribute('skinIndex', si);
-  geo.setAttribute('skinWeight', sw);
-  geo.setAttribute('aBind', new THREE.BufferAttribute(bindPos, 3));
-  if (colorFn) {
-    const col = new Float32Array(p.count * 3);
-    for (let i = 0; i < p.count; i++) { const c = colorFn(bindPos[i * 3 + 1]); col.set([c.r, c.g, c.b], i * 3); }
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  }
-  geo.setIndex(tri);
-  geo.computeVertexNormals();
-  // smooth hem lines: cut in the fragment shader against the bind pose
-  const h = hems(g, look, L);
-  const neck = L.neck.clone();
-  mat.side = THREE.DoubleSide; // the inside shows at the sleeves, hem and neck, as real cloth does
-  mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uHem = { value: h };
-    sh.uniforms.uNeck = { value: neck };
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aBind;\nvarying vec3 vBind;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBind = aBind;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uHem;\nuniform vec3 uNeck;\nvarying vec3 vBind;').replace('void main() {', `void main() {
-      if (abs(vBind.x) > uHem.x) discard;
-      if (vBind.y < uHem.y) discard;
-      // the neckline: a round opening, an upright oval around the neck that closes in a shallow scoop at the
-      // front (half an ellipsoid below, straight up above), so its edge is one smooth curve on any body
-      vec3 nq = vBind - vec3(uNeck.x, uHem.z, uNeck.z + 0.012);
-      // (the scoop is only at the front: at the back the neckline runs straight across, as on a real T-shirt)
-      vec3 nr = vec3(0.085 + uHem.w * 0.6, (0.03 + uHem.w) * smoothstep(-0.03, 0.05, nq.z) + 0.004, 0.08 + uHem.w);
-      float ne = nq.y > 0.0 ? length(nq.xz / nr.xz) : length(nq / nr);
-      if (vBind.y > uHem.z + 0.06 || ne < 1.0) discard;
-      float neckD = (ne - 1.0) * 0.075;
-      // distance to the nearest edge (hem, sleeve end, neckline), for the sewn band along it
-      float edge = min(min(vBind.y - uHem.y, uHem.x - abs(vBind.x)), neckD);`).replace('#include <map_fragment>', `#include <map_fragment>
-      diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.006, 0.017, edge));                       // the folded band
-      diffuseColor.rgb *= 1.0 - 0.28 * (1.0 - smoothstep(0.0, 0.0016, abs(edge - 0.013)));        // its stitch line
-      if (neckD < 0.019) diffuseColor.rgb *= 0.92 + 0.08 * step(0.5, fract(atan(nq.z, nq.x) * 11.0)); // a ribbed collar
-      if (!gl_FrontFacing) diffuseColor.rgb *= 0.55;                                            // the inside`);
-  };
-  mat.customProgramCacheKey = () => 'garment';
-  const m = new THREE.SkinnedMesh(geo, mat);
-  m.bind(body.skeleton, body.bindMatrix);
-  m.castShadow = true;
-  m.receiveShadow = true;
-  m.frustumCulled = false;
-  return m;
-}
-
-// A polo shirt's collar, placket and buttons, built on his own neck and chest. The neck is measured from the body
-// (its radius all the way round, just above the shirt's neckline); the collar is a band that stands up against the
-// neck and folds over and down onto the shoulders, longer at the front where it ends in two points either side of
-// the placket. The placket is a strip down the front of the shirt, found on the shirt by casting rays at it, with
-// two buttons. Each part moves with the bones of the shirt nearest to it. No logo, by design.
-function poloParts(body: THREE.SkinnedMesh, shirt: THREE.SkinnedMesh, look: HumanLook, L: ReturnType<typeof landmarks>) {
-  const group = new THREE.Group();
-  const h = hems('top', look, L), nk = L.neck;
-  const inv = new THREE.Matrix4().copy(body.matrixWorld).invert();
-  const sg = shirt.geometry as THREE.BufferGeometry;
-  const spos = sg.getAttribute('position') as THREE.BufferAttribute;
-  const ssi = sg.getAttribute('skinIndex') as THREE.BufferAttribute, ssw = sg.getAttribute('skinWeight') as THREE.BufferAttribute;
-  // --- the neck's radius around its axis (24 sectors, from the front, +z, toward +x)
-  const bg = body.geometry as THREE.BufferGeometry, bp = bg.getAttribute('position') as THREE.BufferAttribute;
-  const SEC = 24, sum = new Float32Array(SEC), cnt = new Float32Array(SEC), v = new THREE.Vector3();
-  const base = h.z; // where the collar sits: the shirt's neckline height (world, bind pose)
-  for (let i = 0; i < bp.count; i++) {
-    v.fromBufferAttribute(bp, i).applyMatrix4(body.matrixWorld);
-    if (v.y < base + 0.005 || v.y > base + 0.05) continue;
-    const dx = v.x - nk.x, dz = v.z - nk.z, r = Math.hypot(dx, dz);
-    if (r > 0.1) continue;
-    const k = Math.floor(((Math.atan2(dx, dz) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * SEC) % SEC;
-    sum[k] += r; cnt[k]++;
-  }
-  const rawR = Array.from({ length: SEC }, (_, k) => (cnt[k] ? sum[k] / cnt[k] : NaN));
-  const known = rawR.filter((x) => !isNaN(x));
-  const meanR = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 0.058;
-  const neckR = rawR.map((x) => (isNaN(x) ? meanR : x));
-  for (let pass = 0; pass < 2; pass++) { const c = neckR.slice(); for (let k = 0; k < SEC; k++) neckR[k] = (c[(k + SEC - 1) % SEC] + 2 * c[k] + c[(k + 1) % SEC]) / 4; }
-  const rAt = (phi: number) => { const f = ((phi / (Math.PI * 2)) * SEC + SEC) % SEC, k = Math.floor(f), t = f - k; return neckR[k] * (1 - t) + neckR[(k + 1) % SEC] * t; };
-  // --- skin weights: copy those of the nearest shirt vertex (geometry space)
-  const weightsFor = (geo: THREE.BufferGeometry) => {
-    const pa = geo.getAttribute('position') as THREE.BufferAttribute;
-    const si = new Uint16Array(pa.count * 4), sw = new Float32Array(pa.count * 4), q = new THREE.Vector3(), w = new THREE.Vector3();
-    for (let n = 0; n < pa.count; n++) {
-      q.fromBufferAttribute(pa, n);
-      let bi = 0, bd = Infinity;
-      for (let i = 0; i < spos.count; i++) { w.fromBufferAttribute(spos, i); const d = w.distanceToSquared(q); if (d < bd) { bd = d; bi = i; } }
-      for (let c = 0; c < 4; c++) { si[n * 4 + c] = ssi.getComponent(bi, c); sw[n * 4 + c] = ssw.getComponent(bi, c); }
-    }
-    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
-    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
-  };
-  const skinned = (geo: THREE.BufferGeometry, m: THREE.Material) => {
-    weightsFor(geo);
-    const mesh = new THREE.SkinnedMesh(geo, m);
-    mesh.bind(body.skeleton, body.bindMatrix);
-    mesh.castShadow = false; mesh.receiveShadow = true; mesh.frustumCulled = false;
-    return mesh;
-  };
-  const col = new THREE.Color(look.topColor);
-  // the same cloth as the shirt (sheen included), so collar and body match in any light
-  const fabric = new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.92, sheen: 0.6, sheenRoughness: 0.8, sheenColor: new THREE.Color('#ffffff'), map: weave('knit'), side: THREE.DoubleSide });
-  const under = new THREE.MeshPhysicalMaterial({ color: col.clone().multiplyScalar(0.95), roughness: 0.92, sheen: 0.6, sheenRoughness: 0.8, sheenColor: new THREE.Color('#ffffff'), map: weave('knit'), side: THREE.DoubleSide });
-  // where the shirt's visible surface is under a point (a ray straight down; parts the shader cuts away don't count)
-  const sb = sg.getAttribute('aBind') as THREE.BufferAttribute;
-  const shown = (i: number) => {
-    const x = sb.getX(i), y = sb.getY(i), z = sb.getZ(i);
-    if (Math.abs(x) > h.x || y < h.y || y > h.z + 0.06) return false;
-    const q = new THREE.Vector3(x - nk.x, y - h.z, z - nk.z - 0.012);
-    const ry = (0.03 + h.w) * THREE.MathUtils.smoothstep(q.z, -0.03, 0.05) + 0.004;
-    const e = q.y > 0 ? Math.hypot(q.x / (0.085 + h.w * 0.6), q.z / (0.08 + h.w)) : Math.hypot(q.x / (0.085 + h.w * 0.6), q.y / ry, q.z / (0.08 + h.w));
-    return e >= 1;
-  };
-  const probe = new THREE.Mesh(sg, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
-  const ray = new THREE.Raycaster(), downDir = new THREE.Vector3(0, -1, 0).transformDirection(inv);
-  const surfaceBelow = (xw: number, zw: number) => {
-    ray.set(new THREE.Vector3(xw, base + 0.2, zw).applyMatrix4(inv), downDir);
-    for (const hit of ray.intersectObject(probe, false)) {
-      const f = hit.face!;
-      if ([f.a, f.b, f.c].filter(shown).length < 2) continue;
-      // only the shirt's top, near the neckline: a ray that slips past it must not land far down the back
-      const wy = hit.point.clone().applyMatrix4(body.matrixWorld).y;
-      return wy > base - 0.08 ? hit.point.clone() : null;
-    }
-    return null;
-  };
-
-  // --- the collar: a loft around the neck (phi from the front gap round the back to the other side) through a
-  // cross-section that goes up the stand, rolls over, and falls outward and down
-  const GAP = 0.2, NP = 56, prof = [[0.012, -0.01], [0.008, 0.018], [0.009, 0.032], [0.02, 0.042], [0.034, 0.034], [0.046, 0.016], [0.058, 0.0], [0.068, -0.012], [0.076, -0.022]];
-  const LIE = 5; // from this point of the section on, the collar lies on the shirt
-  const NS = prof.length, cp: number[] = [], cuv: number[] = [], cidx: number[] = [], found: boolean[] = [], ccol: number[] = [];
-  for (let a = 0; a <= NP; a++) {
-    const phi = GAP + (a / NP) * (Math.PI * 2 - 2 * GAP);
-    const front = 1 - THREE.MathUtils.smoothstep(Math.min(phi, Math.PI * 2 - phi), GAP, 1.1); // 1 at the collar points
-    const r0 = rAt(phi), sx = Math.sin(phi), cz = Math.cos(phi);
-    for (let j = 0; j < NS; j++) {
-      const t = j / (NS - 1);
-      let dr = prof[j][0], dy = prof[j][1];
-      // the points: the fall reaches further out and down at the front
-      dr += 0.02 * front * t * t; dy -= 0.04 * front * t * t;
-      // at the front the stand is lower, as a real collar is
-      dy -= 0.012 * front * (1 - t);
-      const xw = nk.x + sx * (r0 + dr), zw = nk.z + cz * (r0 + dr);
-      v.set(xw, base + dy, zw).applyMatrix4(inv);
-      let ok = j < LIE;
-      if (j >= LIE) { const sp = surfaceBelow(xw, zw); if (sp) { const lift = new THREE.Vector3(0, 1, 0).transformDirection(inv).multiplyScalar(0.009); v.copy(sp).add(lift); ok = true; } }
-      cp.push(v.x, v.y, v.z); cuv.push(a / NP * 6, t); found.push(ok);
-      // the outer edge is a little darker, with a stitch line, so the collar reads against the shirt
-      const shade = j === NS - 1 ? 0.8 : j === NS - 2 ? 0.9 : j === LIE - 1 ? 0.88 : 1;
-      ccol.push(shade, shade, shade);
-    }
-  }
-  // a point whose ray found no shirt takes the nearest found point along the neck in its row
-  for (let j = LIE; j < NS; j++) for (let a = 0; a <= NP; a++) {
-    if (found[a * NS + j]) continue;
-    for (let d = 1; d <= NP; d++) {
-      const b = [a - d, a + d].find((x) => x >= 0 && x <= NP && found[x * NS + j]);
-      if (b !== undefined) { for (let k = 0; k < 3; k++) cp[(a * NS + j) * 3 + k] = cp[(b * NS + j) * 3 + k]; break; }
-    }
-  }
-  // smooth the collar along the neck (each row of the section), so one odd ray can't make a spike
-  for (let pass = 0; pass < 3; pass++) {
-    const c = cp.slice();
-    for (let a = 1; a < NP; a++) for (let j = 0; j < NS; j++) for (let k = 0; k < 3; k++) {
-      const i = (a * NS + j) * 3 + k;
-      cp[i] = (c[i - NS * 3] + 2 * c[i] + c[i + NS * 3]) / 4;
-    }
-  }
-  for (let a = 0; a < NP; a++) for (let j = 0; j < NS - 1; j++) {
-    const i0 = a * NS + j, i1 = i0 + 1, i2 = i0 + NS, i3 = i2 + 1;
-    cidx.push(i0, i1, i2, i1, i3, i2); // outward-facing
-  }
-  const cg = new THREE.BufferGeometry();
-  cg.setAttribute('position', new THREE.Float32BufferAttribute(cp, 3));
-  cg.setAttribute('uv', new THREE.Float32BufferAttribute(cuv, 2));
-  cg.setAttribute('color', new THREE.Float32BufferAttribute(ccol, 3));
-  cg.setIndex(cidx); cg.computeVertexNormals();
-  const collarMesh = skinned(cg, fabric.clone());
-  (collarMesh.material as THREE.MeshPhysicalMaterial).vertexColors = true;
-  collarMesh.castShadow = true; // its soft shadow on the shirt shows where the collar lies
-  group.add(collarMesh);
-
-  // --- the placket: a strip down the front of the shirt, 3 cm wide and 12 cm long, a little proud of it
-  const fwdDir = new THREE.Vector3(0, 0, -1).transformDirection(inv);
-  const hitAt = (x: number, y: number) => {
-    ray.set(new THREE.Vector3(nk.x + x, y, nk.z + 0.4).applyMatrix4(inv), fwdDir);
-    const hit = ray.intersectObject(probe, false)[0];
-    return hit && hit.face ? { p: hit.point.clone(), n: hit.face.normal.clone() } : null;
-  };
-  const top = base - 0.012 - 0.03, rows = 12, pp: number[] = [], pidx: number[] = [], buttons: { p: THREE.Vector3; n: THREE.Vector3 }[] = [];
-  let ok = true;
-  for (let r = 0; r <= rows; r++) {
-    const y = top - (r / rows) * 0.12;
-    for (const x of [-0.016, 0.016]) {
-      const hh = hitAt(x, y);
-      if (!hh) { ok = false; break; }
-      hh.p.addScaledVector(hh.n, 0.003);
-      pp.push(hh.p.x, hh.p.y, hh.p.z);
-    }
-    if (!ok) break;
-    if (r) { const k = r * 2; pidx.push(k - 2, k - 1, k, k - 1, k + 1, k); }
-  }
-  if (ok) {
-    const pg = new THREE.BufferGeometry();
-    pg.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3));
-    pg.setIndex(pidx); pg.computeVertexNormals();
-    group.add(skinned(pg, under));
-    for (const dy of [0.03, 0.075]) { const hh = hitAt(0, top - dy); if (hh) buttons.push(hh); }
-    const btnGeo = new THREE.CylinderGeometry(0.0055, 0.0055, 0.003, 14);
-    const parts: THREE.BufferGeometry[] = [];
-    for (const b of buttons) {
-      const g = btnGeo.clone();
-      g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.n.clone().normalize()));
-      const at = b.p.clone().addScaledVector(b.n, 0.0055);
-      g.translate(at.x, at.y, at.z);
-      parts.push(g);
-    }
-    if (parts.length) {
-      const bgeo = mergeGeometries(parts);
-      group.add(skinned(bgeo, new THREE.MeshStandardMaterial({ color: '#f4f1ea', roughness: 0.35 })));
-    }
-  }
-  probe.material.dispose();
-  return group;
-}
-
-// joins geometries that share position and normal attributes (the buttons)
-function mergeGeometries(gs: THREE.BufferGeometry[]) {
-  const pos: number[] = [], nor: number[] = [], idx: number[] = [];
-  let o = 0;
-  for (const g0 of gs) {
-    const g = g0.index ? g0 : g0;
-    const pa = g.getAttribute('position') as THREE.BufferAttribute, na = g.getAttribute('normal') as THREE.BufferAttribute;
-    for (let i = 0; i < pa.count; i++) { pos.push(pa.getX(i), pa.getY(i), pa.getZ(i)); nor.push(na.getX(i), na.getY(i), na.getZ(i)); }
-    const ix = g.index ? Array.from(g.index.array) : Array.from({ length: pa.count }, (_, i) => i);
-    for (const i of ix) idx.push(i + o);
-    o += pa.count;
-  }
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  out.setIndex(idx);
-  return out;
-}
-
-// Skin tone: keep the painted detail (lips, shading) but move the hue to the chosen colour.
-// joins two non-indexed geometries that both have position, normal and color
 function mergeTwo(a: THREE.BufferGeometry, b: THREE.BufferGeometry) {
   const g = new THREE.BufferGeometry();
   for (const n of ['position', 'normal', 'color']) {
@@ -433,6 +48,10 @@ function mergeTwo(a: THREE.BufferGeometry, b: THREE.BufferGeometry) {
     const o = x.count * 3;
     for (let i = 0; i < y.count; i++) { arr[o + i * 3] = y.getX(i); arr[o + i * 3 + 1] = y.getY(i); arr[o + i * 3 + 2] = y.getZ(i); }
     g.setAttribute(n, new THREE.BufferAttribute(arr, 3));
+  }
+  if (a.index && b.index) {
+    const n = a.getAttribute('position').count;
+    g.setIndex([...Array.from(a.index.array), ...Array.from(b.index.array, (i) => i + n)]);
   }
   return g;
 }
@@ -565,7 +184,19 @@ export class Human {
     this.setLook(look);
   }
 
+  /** called after a new look appears that had to be fetched first */
+  onDressed: (() => void) | null = null;
+  private wanted: HumanLook | null = null;
   setLook(look: HumanLook) {
+    const kinds = [look.bottom, look.top], C = this.src.clothes;
+    this.wanted = null;
+    if (!C.has(look.body, kinds)) {
+      // the clothes are on their way: he keeps what he has on (or stays out of sight) until they are here
+      this.wanted = look;
+      C.load(look.body, kinds).catch(() => C.load(look.body, kinds)).then(() => { if (this.wanted === look) { this.setLook(look); this.root.visible = true; this.onDressed?.(); } }, () => { this.wanted = null; });
+      if (this.model) return;
+      this.root.visible = false;
+    }
     const prevClip = this.current?.getClip().name;
     if (this.model) { this.root.remove(this.model); this.mixer.stopAllAction(); }
     this.look = look;
@@ -602,7 +233,7 @@ export class Human {
       const mm = (m.material as THREE.MeshStandardMaterial).clone();
       mm.vertexColors = false;
       if (/Hair/i.test(mm.name)) { mm.color = new THREE.Color(look.hairColor).lerp(new THREE.Color(look.skin), 0.25).multiplyScalar(1.6); mm.roughness = 0.7; mm.transparent = true; mm.opacity = 0.82; }
-      if (/Eye/i.test(mm.name)) { mm.roughness = 0.15; mm.envMapIntensity = 1.2; }
+      if (/Eye(?!brow)/i.test(mm.name)) { mm.roughness = 0.15; mm.envMapIntensity = 1.2; this.eyelids(mm, m.geometry, look.skin); }
       m.material = mm;
     }
     // hair and beard bound to this skeleton
@@ -630,20 +261,16 @@ export class Human {
     addHair(look.beard);
     // clothes grown from the body
     const L = landmarks(this.body);
-    (globalThis as unknown as { __L: unknown }).__L = L;
     // which way the face and the chest point, in the Head and spine_03 bones' own frames (he faces +z when built)
     for (const [n, out] of [['Head', this.headFwd], ['spine_03', this.chestFwd]] as const) { const b = this.bones.get(n); if (b) out.set(0, 0, 1).applyQuaternion(worldQ(b, new THREE.Quaternion()).invert()); }
     // where the balls of the feet stand in the calm idle (its legs are the bind pose), relative to him
     for (const sd of ['l', 'r'] as const) { const b = this.body.skeleton.bones.find((x) => x.name === 'ball_' + sd); if (b) { const v = new THREE.Vector3().setFromMatrixPosition(b.matrixWorld); this.stance[sd].set(v.x, 0, v.z); } }
-    const topM = new THREE.MeshPhysicalMaterial({ color: look.topColor, roughness: 0.92, sheen: 0.6, sheenRoughness: 0.8, sheenColor: new THREE.Color('#ffffff'), map: weave('knit') });
-    const botM = new THREE.MeshPhysicalMaterial({ color: look.bottomColor, roughness: 0.86, sheen: 0.4, sheenRoughness: 0.7, map: weave(look.bottom === 'jeans' ? 'denim' : 'knit') });
-    const shoeM = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 });
     const sole = new THREE.Color(look.sole), upper = new THREE.Color(look.shoes);
-    const parent = this.body.parent!;
-    parent.add(shell(this.body, 'bottom', look, 0.02, botM, L));
-    const shirt = shell(this.body, 'top', look, look.top === 'hoodie' ? 0.036 : 0.03, topM, L);
-    parent.add(shirt);
-    if (look.top === 'polo') parent.add(poloParts(this.body, shirt, look, L));
+    if (C.has(look.body, kinds)) {
+      const parent = this.body.parent!;
+      parent.add(C.wear(this.body, look.body, look.bottom, look.bottomColor, look.top), C.wear(this.body, look.body, look.top, look.topColor));
+      C.cover(this.body, look.body, kinds);
+    }
     this.addSneakers(L, upper, sole);
     this.setHead(look.head);
     this.root.position.copy(keep.p);
@@ -903,147 +530,61 @@ export class Human {
   sole: Record<'l' | 'r', THREE.Vector3[]> = { l: [], r: [] };
   shoes: Partial<Record<'l' | 'r', THREE.Mesh>> = {};
   private addSneakers(_L: ReturnType<typeof landmarks>, upper: THREE.Color, sole: THREE.Color) {
-    const body = this.body;
+    const body = this.body, src = this.src.clothes.shoe;
+    if (!src) return;
     const geo = body.geometry;
-    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
-    const si = geo.getAttribute('skinIndex') as THREE.BufferAttribute;
-    const sw = geo.getAttribute('skinWeight') as THREE.BufferAttribute;
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute, si = geo.getAttribute('skinIndex') as THREE.BufferAttribute, sw = geo.getAttribute('skinWeight') as THREE.BufferAttribute;
     const bones = body.skeleton.bones, inv = body.skeleton.boneInverses;
     const bindAt = (i: number) => new THREE.Vector3().setFromMatrixPosition(inv[i].clone().invert());
-    const SOLE = 0.021; // a normal sneaker sole is about 2 cm
-    let collarMax = 0;
+    // its parts: leather, sole, heel tab, laces, lining, stitching
+    const lum = upper.r * 0.3 + upper.g * 0.59 + upper.b * 0.11, black = new THREE.Color('#000000'), white = new THREE.Color('#f3f1ec');
+    const tint = [upper, sole, lum > 0.55 ? new THREE.Color('#2c4a7c') : upper.clone().lerp(white, 0.75), lum > 0.6 ? white : upper.clone().lerp(white, 0.85), upper.clone().lerp(new THREE.Color('#8d8a86'), 0.6).multiplyScalar(0.55), upper.clone().lerp(black, lum > 0.4 ? 0.45 : 0.3)];
+    const LEN = 0.294, HEEL = 0.061; // the model's length; the foot below this height is inside the shoe
+    let cut = 0;
     const made: { mesh: THREE.Mesh; bone: THREE.Bone }[] = [];
-    for (const side of ['l', 'r']) {
-      const fi = bones.findIndex((b) => b.name === 'foot_' + side);
-      const bi = bones.findIndex((b) => b.name === 'ball_' + side);
+    for (const side of ['l', 'r'] as const) {
+      const fi = bones.findIndex((b) => b.name === 'foot_' + side), bi = bones.findIndex((b) => b.name === 'ball_' + side);
       if (fi < 0 || bi < 0) continue;
       const own = new Set<number>();
       bones.forEach((b, i) => { if (/^(foot|ball)/.test(b.name) && b.name.endsWith('_' + side)) own.add(i); });
-      const A = bindAt(fi), B = bindAt(bi);
-      const f = new THREE.Vector3(B.x - A.x, 0, B.z - A.z).normalize();
-      const r = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0, 1, 0)).normalize();
-      // the foot's own vertices, in a frame along the foot: s = along, q = across, y = up
-      const P: { s: number; q: number; y: number }[] = [];
+      const A = bindAt(fi), B = bindAt(bi), f = new THREE.Vector3(B.x - A.x, 0, B.z - A.z).normalize(), r = new THREE.Vector3().crossVectors(f, _Y).normalize();
+      // how long this foot is, heel to toe
+      let lo = Infinity, hi = -Infinity;
       const v = new THREE.Vector3();
       for (let i = 0; i < pos.count; i++) {
         let w = 0;
         for (let k = 0; k < 4; k++) if (own.has(si.getComponent(i, k))) w += sw.getComponent(i, k);
         if (w < 0.5) continue;
         v.fromBufferAttribute(pos, i).applyMatrix4(body.bindMatrix);
-        P.push({ s: (v.x - A.x) * f.x + (v.z - A.z) * f.z, q: (v.x - A.x) * r.x + (v.z - A.z) * r.z, y: v.y });
+        const s = (v.x - A.x) * f.x + (v.z - A.z) * f.z;
+        lo = Math.min(lo, s); hi = Math.max(hi, s);
       }
-      if (P.length < 20) continue;
-      const sMin = Math.min(...P.map((p) => p.s)) - 0.01, sMax = Math.max(...P.map((p) => p.s)) + 0.014;
-      const ankleY = A.y;
-      const collar = ankleY + 0.004; // a low-top: the collar sits just under the ankle bone
-      collarMax = Math.max(collarMax, collar);
-      // per-slice outline of the foot
-      const N = 26;
-      const qa: number[] = [], qb: number[] = [], top: number[] = [];
-      for (let j = 0; j < N; j++) {
-        const s0 = sMin + ((sMax - sMin) * j) / (N - 1), ds = (sMax - sMin) / (N - 1);
-        let lo = Infinity, hi = -Infinity, ty = 0;
-        for (const p of P) if (Math.abs(p.s - s0) < ds * 0.9 && p.y < collar + 0.02) { lo = Math.min(lo, p.q); hi = Math.max(hi, p.q); ty = Math.max(ty, p.y); }
-        qa.push(lo); qb.push(hi); top.push(ty);
+      if (!isFinite(lo)) continue;
+      lo -= 0.011; hi += 0.013;
+      const k = (hi - lo) / LEN, out = side === 'r' ? 1 : -1; // the model is a right shoe; the left one is its mirror
+      const at = (x: number, y: number, q: number) => new THREE.Vector3(A.x + f.x * (lo + x * k) + r.x * q * out * k, y * k, A.z + f.z * (lo + x * k) + r.z * q * out * k);
+      const p0 = src.getAttribute('position'), n0 = src.getAttribute('normal'), c0 = src.getAttribute('_c'), n = p0.count, P = new Float32Array(n * 3), N = new Float32Array(n * 3), C = new Float32Array(n * 3);
+      const o = at(0, 0, 0);
+      for (let i = 0; i < n; i++) {
+        at(p0.getX(i), p0.getY(i), p0.getZ(i)).toArray(P, i * 3);
+        at(n0.getX(i), n0.getY(i), n0.getZ(i)).sub(o).normalize().toArray(N, i * 3);
+        tint[Math.min(5, Math.round(c0.getX(i)))].toArray(C, i * 3);
       }
-      // fill gaps at the very ends, then smooth so the shoe has clean lines
-      for (let j = 0; j < N; j++) if (!isFinite(qa[j])) { const k = j < N / 2 ? qa.findIndex(isFinite) : N - 1 - [...qa].reverse().findIndex(isFinite); qa[j] = qa[k]; qb[j] = qb[k]; top[j] = top[k]; }
-      const smooth = (a: number[], n: number) => { for (let it = 0; it < n; it++) { const c = a.slice(); for (let j = 1; j < N - 1; j++) a[j] = (c[j - 1] + c[j] * 2 + c[j + 1]) / 4; } };
-      smooth(qa, 3); smooth(qb, 3); smooth(top, 4);
-      const toMesh = (s0: number, q: number, y: number) => new THREE.Vector3(A.x + f.x * s0 + r.x * q, y, A.z + f.z * s0 + r.z * q);
-      const end = (t: number) => {
-        // round the heel and the toe: 1 in the middle, easing to 0 at both tips
-        const h = Math.min(1, t / 0.1), e = Math.min(1, (1 - t) / 0.16);
-        return Math.sqrt(Math.max(0, 1 - (1 - h) * (1 - h))) * Math.sqrt(Math.max(0, 1 - (1 - e) * (1 - e)));
-      };
-      const lift = (t: number) => (t > 0.82 ? ((t - 0.82) / 0.18) ** 2 * 0.007 : 0); // a little toe spring
-      // ---- upper: a lofted tube around the foot, flattened onto the sole ----
-      const M = 20;
-      const up: number[] = [], col: number[] = [], idx: number[] = [];
-      const cU = upper, cS = sole, cTrim = upper.clone().lerp(new THREE.Color('#000000'), 0.14), lum = upper.r * 0.3 + upper.g * 0.59 + upper.b * 0.11, cLace = upper.clone().lerp(new THREE.Color(lum > 0.6 ? '#9aa0ad' : '#f4f4f4'), 0.75);
-      const ring = (j: number) => {
-        const t = j / (N - 1), e = Math.max(0.04, end(t));
-        const mid = (qa[j] + qb[j]) / 2, hw = ((qb[j] - qa[j]) / 2 + 0.008) * (0.35 + 0.65 * e);
-        const toeBox = Math.max(top[j] + 0.009, SOLE + 0.038);
-        const tp = (t < 0.42 ? collar : Math.min(collar, toeBox)) * (0.55 + 0.45 * e) + SOLE * (1 - (0.55 + 0.45 * e));
-        const bt = SOLE - 0.003;
-        for (let i = 0; i < M; i++) {
-          const a = (i / M) * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a);
-          // upper half: a soft dome; lower half: straight down onto the sole
-          const y = sn >= 0 ? bt + (tp - bt) * Math.pow(sn, 0.7) : bt;
-          const w = sn >= 0 ? c : Math.sign(c) * 1;
-          const p = toMesh(sMin + (sMax - sMin) * t, mid + hw * w, y + lift(t));
-          up.push(p.x, p.y, p.z);
-          // colour: rubber foxing along the bottom, darker heel counter, light laces on the instep
-          const k = t < 0.18 && y > SOLE + 0.006 && y < tp - 0.01 ? cTrim : cU; // a slightly darker heel counter
-          col.push(k.r, k.g, k.b);
-        }
-      };
-      for (let j = 0; j < N; j++) ring(j);
-      for (let j = 0; j < N - 1; j++) for (let i = 0; i < M; i++) {
-        const a = j * M + i, b = j * M + ((i + 1) % M), c = (j + 1) * M + i, d = (j + 1) * M + ((i + 1) % M);
-        idx.push(a, c, b, b, c, d);
-      }
-      // laces: short bars across the instep, sitting on the top of the upper
-      for (const t of [0.47, 0.53, 0.59, 0.65]) {
-        const j = Math.round(t * (N - 1)), e = Math.max(0.04, end(t));
-        const mid = (qa[j] + qb[j]) / 2, hw = ((qb[j] - qa[j]) / 2 + 0.008) * (0.35 + 0.65 * e) * 0.42;
-        const toeBox = Math.max(top[j] + 0.009, SOLE + 0.038);
-        const tp = (t < 0.42 ? collar : Math.min(collar, toeBox)) * (0.55 + 0.45 * e) + SOLE * (1 - (0.55 + 0.45 * e));
-        const s0 = sMin + (sMax - sMin) * t, y0 = tp + lift(t) + 0.0012, th = 0.0035, wd = 0.0045;
-        const corners = [[-wd, -hw, 0], [wd, -hw, 0], [wd, hw, 0], [-wd, hw, 0], [-wd, -hw, th], [wd, -hw, th], [wd, hw, th], [-wd, hw, th]]
-          .map(([ds, dq, dy]) => toMesh(s0 + ds, mid + dq, y0 + dy - Math.abs(dq) * 0.35));
-        const base = up.length / 3;
-        for (const c of corners) { up.push(c.x, c.y, c.z); col.push(cLace.r, cLace.g, cLace.b); }
-        for (const [a1, b1, c1, d1] of [[4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]) idx.push(base + a1, base + b1, base + c1, base + a1, base + c1, base + d1);
-      }
-      // close both ends with a fan
-      for (const [j, flip] of [[0, true], [N - 1, false]] as const) {
-        let cx = 0, cy = 0, cz = 0;
-        for (let i = 0; i < M; i++) { cx += up[(j * M + i) * 3]; cy += up[(j * M + i) * 3 + 1]; cz += up[(j * M + i) * 3 + 2]; }
-        const ci = up.length / 3;
-        up.push(cx / M, cy / M, cz / M); col.push(cU.r, cU.g, cU.b);
-        for (let i = 0; i < M; i++) { const a = j * M + i, b = j * M + ((i + 1) % M); if (flip) idx.push(ci, a, b); else idx.push(ci, b, a); }
-      }
-      // ---- sole: the foot's outline, a touch wider, extruded with rounded edges ----
-      const shape = new THREE.Shape();
-      const outline: [number, number][] = [];
-      for (let j = 0; j < N; j++) { const t = j / (N - 1), e = Math.max(0.04, end(t)); const mid = (qa[j] + qb[j]) / 2, hw = ((qb[j] - qa[j]) / 2 + 0.012) * (0.35 + 0.65 * e); outline.push([sMin + (sMax - sMin) * t, mid - hw]); }
-      for (let j = N - 1; j >= 0; j--) { const t = j / (N - 1), e = Math.max(0.04, end(t)); const mid = (qa[j] + qb[j]) / 2, hw = ((qb[j] - qa[j]) / 2 + 0.012) * (0.35 + 0.65 * e); outline.push([sMin + (sMax - sMin) * t, mid + hw]); }
-      outline.forEach(([a, b], i) => (i ? shape.lineTo(a, b) : shape.moveTo(a, b)));
-      const sg = new THREE.ExtrudeGeometry(shape, { depth: SOLE - 0.008, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.0035, bevelSegments: 2, curveSegments: 4 });
-      const sp = sg.getAttribute('position') as THREE.BufferAttribute;
-      const span = sMax - sMin;
-      for (let i = 0; i < sp.count; i++) {
-        const a = sp.getX(i), b = sp.getY(i), z = sp.getZ(i);
-        const p = toMesh(a, b, z + 0.004 + lift((a - sMin) / span));
-        sp.setXYZ(i, p.x, p.y, p.z);
-      }
-      sg.computeVertexNormals();
-      const sc = new Float32Array(sp.count * 3);
-      for (let i = 0; i < sp.count; i++) { sc[i * 3] = cS.r; sc[i * 3 + 1] = cS.g; sc[i * 3 + 2] = cS.b; }
-      sg.setAttribute('color', new THREE.BufferAttribute(sc, 3));
-      const ug = new THREE.BufferGeometry();
-      ug.setAttribute('position', new THREE.Float32BufferAttribute(up, 3));
-      ug.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-      ug.setIndex(idx);
-      ug.computeVertexNormals();
-      // one mesh per shoe, moved from bind space into the foot bone's own space
-      const merged = mergeTwo(sg.index ? sg.toNonIndexed() : sg, ug.toNonIndexed());
-      merged.applyMatrix4(inv[fi]);
-      const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }));
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      const g = new THREE.BufferGeometry(), idx = Array.from(src.index!.array);
+      if (out < 0) for (let i = 0; i < idx.length; i += 3) { const t = idx[i]; idx[i] = idx[i + 1]; idx[i + 1] = t; }
+      g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(N, 3)); g.setAttribute('color', new THREE.BufferAttribute(C, 3)); g.setIndex(idx);
+      g.applyMatrix4(inv[fi]);
+      const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 }));
+      mesh.castShadow = mesh.receiveShadow = true;
       made.push({ mesh, bone: bones[fi] });
       // the bottom of the sole at the heel, the ball and the toe, in the foot bone's space (keeps the sole out of the floor)
-      const mq = (qa[Math.round(0.7 * (N - 1))] + qb[Math.round(0.7 * (N - 1))]) / 2;
-      this.sole[side as 'l' | 'r'] = [toMesh(sMin + 0.01, (qa[0] + qb[0]) / 2, 0), toMesh(sMin + (sMax - sMin) * 0.7, mq, 0), toMesh(sMax - 0.005, (qa[N - 1] + qb[N - 1]) / 2, lift(1))].map((p) => p.applyMatrix4(inv[fi]));
-      this.shoes[side as 'l' | 'r'] = mesh;
+      this.sole[side] = [at(0.012, 0, 0), at(LEN * 0.7, 0, 0.012), at(LEN - 0.012, 0.0085, 0.005)].map((p) => p.applyMatrix4(inv[fi]));
+      this.shoes[side] = mesh;
+      cut = Math.max(cut, HEEL * k);
     }
     // bind-space vertices are relative to the skinned mesh: put the shoe under the bone with no extra offset
     for (const m of made) m.bone.add(m.mesh);
-    (globalThis as unknown as { __bind: number[] }).__bind = body.bindMatrix.elements.slice();
-    this.footCut = collarMax - 0.006;
+    this.footCut = cut;
     const u = (body.material as THREE.Material).userData;
     if (u.uFootCut) u.uFootCut.value = this.footCut;
     if (u.uSock) u.uSock.value = this.footCut + 0.075;
@@ -1421,9 +962,47 @@ export class Human {
   // The mixer skips writing a bone whose value did not change, so for a clip that holds still (Lie_Back) the
   // layers would pile up frame after frame (the head spun round in bed). Restoring this first makes every
   // layer an offset on the clip, never a running sum.
+  // ---- eyelids: drawn on the eyeballs themselves, a skin-coloured lid that comes down over the eye
+  eyesShut = false; // set by the world while he sleeps
+  private lid = { value: 0 }; // 0 open .. 1 closed
+  private blinkIn = 2;
+  private blinkT = -1;
+  private eyelids(m: THREE.MeshStandardMaterial, g: THREE.BufferGeometry, skin: string) {
+    g.computeBoundingBox();
+    const b = g.boundingBox!, uE = { value: new THREE.Vector4(0, (b.min.y + b.max.y) / 2, (b.max.y - b.min.y) / 2, 0) }, uLid = this.lid, uSk = { value: new THREE.Color(skin).multiplyScalar(0.60) };
+    uE.value.x = b.max.x - uE.value.z; // the middle of one eye, left or right alike
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, { uE, uLid, uSk });
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vEye;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvEye = position;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uE; uniform float uLid; uniform vec3 uSk; varying vec3 vEye; float gLid = 0.0;')
+        .replace('#include <map_fragment>', `#include <map_fragment>
+          {
+            // across and up the eyeball, in its own radius; the lid's edge is a soft arch when open and hangs lower when closed
+            vec2 q = vec2((abs(vEye.x) - uE.x) / uE.z, (vEye.y - uE.y) / uE.z); float edge = mix(1.05, -0.345 + 0.30 * q.x * q.x, uLid), w = fwidth(q.y) + 0.02;
+            gLid = smoothstep(edge - w, edge + w, q.y); float lash = 1.0 - smoothstep(0.03, 0.09 + w, abs(q.y - edge));
+            vec3 lid = uSk * (0.80 + 0.28 * smoothstep(-0.5, 0.5, q.y)) * (1.0 - 0.35 * smoothstep(0.45, 0.75, q.y));
+            diffuseColor.rgb = mix(diffuseColor.rgb, lid, gLid); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.02, 0.014, 0.01), lash * smoothstep(0.0, 0.15, uLid) * 0.9);
+          }`)
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.62, gLid);');
+    };
+    m.customProgramCacheKey = () => 'eyelid';
+  }
+  private blink(dt: number) {
+    if (this.eyesShut) { this.lid.value += (1 - this.lid.value) * (1 - Math.exp(-dt * 2.5)); this.blinkT = -1; return; }
+    if (this.blinkT >= 0) {
+      this.blinkT += dt;
+      const t = this.blinkT / 0.19; // down fast, up a little slower
+      this.lid.value = t < 0.35 ? t / 0.35 : t < 0.5 ? 1 : Math.max(0, 1 - (t - 0.5) / 0.5);
+      if (t >= 1) { this.blinkT = -1; this.lid.value = 0; this.blinkIn = Math.random() < 0.18 ? 0.12 : 1.8 + Math.random() * 4; }
+      return;
+    }
+    if (this.lid.value > 0.001) { this.lid.value = Math.max(0, this.lid.value - dt * 1.6); return; } // waking up: the lids open slowly
+    if (dt > 0 && (this.blinkIn -= dt) <= 0) this.blinkT = 0;
+  }
   private post = new Map<THREE.Object3D, THREE.Quaternion>();
   private upright = 1;
   update(dt: number) {
+    this.blink(dt);
     this.post.forEach((q, b) => b.quaternion.copy(q));
     this.mixer.update(dt);
     if (!this.post.size) this.bones.forEach((b) => this.post.set(b, new THREE.Quaternion()));
@@ -1566,5 +1145,6 @@ export async function loadPeople(url: string): Promise<Sources> {
   if (calm) clips.push(calm);
   const lie = lieBack(clips, hold('body_m'));
   if (lie) clips.push(lie);
-  return { bodies: { m: hold('body_m'), f: hold('body_f') }, hair, clips };
+  const q = url.includes('?') ? url.slice(url.indexOf('?')) : '';
+  return { bodies: { m: hold('body_m'), f: hold('body_f') }, hair, clips, clothes: new Wardrobe(url.slice(0, url.lastIndexOf('/') + 1) + 'w/', q) };
 }

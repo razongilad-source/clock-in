@@ -22,12 +22,13 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d19';
+const BUILD = '3d20';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
 const QKEY = IOS ? 'world.qi' : 'world.q';
-const ASSETS = { kit: `kit.glb?v=${BUILD}`, people: `people.glb?v=${BUILD}` };
+const WORLD = 'w1'; // the version of the world's own files (w/): raise it only when one of them changes, so an ordinary update does not download them again
+const ASSETS = { home: `w/home.glb?v=${WORLD}`, people: `people.glb?v=${BUILD}` };
 let libP: Promise<WorldLib> | null = null;
 let libTry = 0;
 function worldLib(): Promise<WorldLib> {
@@ -54,7 +55,7 @@ const savePortrait = (u: string) => { try { localStorage.setItem(PKEY, u); } cat
 async function makePortrait(look: Look): Promise<string | null> {
   try {
     const lib = await worldLib();
-    const people = (await lib.preload(ASSETS.kit, ASSETS.people))[1];
+    const people = (await lib.preload(ASSETS.home, ASSETS.people))[0];
     const mark = (m: string) => { try { localStorage.setItem('world.stage', m); } catch { /* ignore */ } };
     mark('portrait');
     const st = new lib.AvatarStage(document.createElement('canvas'), people, look);
@@ -147,7 +148,7 @@ function Creator({ initial, name, startCat, onSave, onClose }: { initial: Look |
     if (!WEB) return;
     let dead = false;
     worldLib().then(async lib => {
-      const [, people] = await lib.preload(ASSETS.kit, ASSETS.people);
+      const [people] = await lib.preload(ASSETS.home, ASSETS.people);
       if (dead || !canvas.current) return;
       const st = new lib.AvatarStage(canvas.current, people, look);
       st.resize(pw, previewH);
@@ -256,7 +257,7 @@ const LABELS: Record<string, [string, string]> = {
   plant: ['Watered 💧', 'השקית 💧'], aquarium: ['You fed the fish 🐠', 'האכלת את הדגים 🐠'], trophy: ['The trophy for ₪50,000 saved 🏆', 'הגביע על ₪50,000 בחיסכון 🏆'],
   diploma: ['Practical engineer, electronics 🎓', 'הנדסאי אלקטרוניקה 🎓'], monitor: ['Second screen for trading', 'מסך שני למסחר'], wallscreen: ['Your portfolio, live 📊', 'התיק שלך, בזמן אמת 📊'],
   neon: ['Clock in. Level up.', 'מחתימים. עולים רמה.'], sofa: ['Your new armchair 🛋️', 'הכורסה החדשה שלך 🛋️'],
-  bench: ['Test bench', 'עמדת בדיקות'], tester: ['Harness test: PASS ✓', 'בדיקת רתמה: PASS ✓'], drum: ['Cable drum', 'תוף כבלים'], cart: ['Parts cart', 'עגלת חלקים'], lamp2: ['Magnifier lamp 🔍', 'מנורת זכוכית מגדלת 🔍'],
+  bench: ['Test bench', 'עמדת בדיקות'], tester: ['Cable test: PASS ✓', 'בדיקת כבל: PASS ✓'], drum: ['Cable drum', 'תוף כבלים'], cart: ['Parts cart', 'עגלת חלקים'], lamp2: ['Magnifier lamp 🔍', 'מנורת זכוכית מגדלת 🔍'],
   counter: ['The bar', 'הבר'], stool: ['Bar stool', 'כיסא בר'],
   lounge: ['Golden hour in the garden 🌅', 'שעת זהב בגינה 🌅'],
 };
@@ -343,7 +344,11 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   useEffect(() => { if (world.current && size.w) world.current.resize(size.w, size.h); }, [size.w, size.h]);
   useEffect(() => { world.current?.setLook(look); }, [look]);
   useEffect(() => { world.current?.setUnlocked(seen); }, [seen]);
-  useEffect(() => { world.current?.setDark(isDark()); });
+  // at night, and in the bar, the world floats in the dark
+  const hourNow = new Date().getHours() + new Date().getMinutes() / 60;
+  const nightAround = isDark() || scene === 'bar' || ((scene === 'home' || scene === 'garage') && (hourNow >= 19.3 || hourNow < 6));
+  const around = nightAround ? '#120d33' : '#EDE7FF';
+  useEffect(() => { world.current?.setDark(nightAround); });
   // pause while the app is in the background
   useEffect(() => {
     const vis = () => { const w = world.current; if (!w) return; if (document.hidden) { w.stop(); w.gas(false); } else w.start(); };
@@ -357,7 +362,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
     if (!w) return;
     const p = placeOf(sc);
     const label = p === 'work' ? (live?.scene === 'work' ? live.job.name : workJob?.name) ?? tx('Work', 'עבודה') : p === 'bar' ? (barJob?.name ?? tx('The Bar', 'הבר')) : '';
-    if (w.placeId !== p) w.setPlace(p, label, presentIn(sc));
+    w.setPlace(p, label, presentIn(sc));
     w.present = presentIn(sc);
     w.focus(sc === 'garage' && !presentIn('home') ? 16 : null);
     if (sc === 'garage' && presentIn('garage') && w.activity !== 'drive') w.walkTo(15.4, 4.5);
@@ -400,6 +405,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
       setWhy(`v${BUILD} · lost in ${STEPS[was]} after ${stage}`); setStuck('reset'); setLoad('error'); return;
     }
     if (ev.type === 'restored') { setLoad('ready'); return; }
+    if (ev.type === 'loading') { setLoad(ev.on ? 'loading' : 'ready'); return; }
     if (ev.type === 'engine') { setEngine(ev.state); if (ev.state === 'running') showToast(tx('Vroom! Black Ford Focus Sport, 2012, 1.6 🏁', 'ברררום! פורד פוקוס ספורט שחורה, 2012, 1.6 🏁')); return; }
     if (ev.type === 'floor') { sfx.step(); setMenu(false); return; }
     if (ev.type === 'avatar') {
@@ -426,7 +432,6 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
       case 'fridge': if (home) w.doAt('fridge', 'fridge'); break;
       case 'sink': case 'stove': if (home) w.doAt('kitchen', 'cook'); break;
       case 'eat': if (home) w.doAt('eat', 'eat'); break;
-      case 'cat': w.petCat(); sfx.meow(); showToast(tx('Mitzi purrs 🐾', 'מיצי מגרגרת 🐾')); return;
       case 'wardrobe': if (home) { w.doAt('wardrobe', 'wardrobe'); setTimeout(() => onEdit('top'), 2600); } break;
       case 'aquarium': case 'plant': sfx.splash(); burst(head.x, head.y + 60, 'drop', 12); break;
       case 'piggy': sfx.coin(); burst(head.x, head.y + 40, 'coin', 12); showToast(tx(`Saved so far: ${M(stats.saved)} 🐷`, `נחסך עד עכשיו: ${M(stats.saved)} 🐷`)); return;
@@ -589,7 +594,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
 
   return (
     <Modal transparent={false} animationType="fade" onRequestClose={close}>
-      <View style={{ flex: 1, backgroundColor: isDark() ? '#120d33' : '#EDE7FF', alignItems: 'center', paddingTop: ins.top, paddingBottom: ins.bottom }}>
+      <View style={{ flex: 1, backgroundColor: around, alignItems: 'center', paddingTop: ins.top, paddingBottom: ins.bottom }}>
         <View style={{ flex: 1, width: '100%', maxWidth: 520 }}>
           {/* top: level, money, stats */}
           <View style={{ paddingHorizontal: 12, paddingTop: 10, gap: 8 }}>
@@ -630,16 +635,16 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
               </>
             )}
             {load !== 'ready' && (
-              <View pointerEvents={load === 'error' ? 'auto' : 'none'} style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: load === 'error' ? (isDark() ? '#120d33' : '#EDE7FF') : 'transparent' } as object}>
+              <View pointerEvents={load === 'error' ? 'auto' : 'none'} style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: load === 'error' ? around : around + 'cc' } as object}>
                 <Text style={{ fontSize: 40 }}>{load === 'error' ? '🛠️' : '🏗️'}</Text>
-                <Text style={{ fontFamily: F.black, fontSize: 16, color: C.ink, textAlign: 'center', marginTop: 8 }}>
+                <Text style={{ fontFamily: F.black, fontSize: 16, color: nightAround ? '#ffffff' : C.ink, textAlign: 'center', marginTop: 8 }}>
                   {load !== 'error' ? tx('Building your world…', 'בונה את העולם שלך…')
                     : stuck === 'gpu' ? tx("The iPhone's 3D graphics are stuck.", 'הגרפיקה התלת-ממדית של האייפון נתקעה.')
                     : stuck === 'reset' ? tx('The phone reset its graphics.', 'הטלפון איפס את הגרפיקה.')
                     : tx("The world didn't open this time.", 'העולם לא נפתח הפעם.')}
                 </Text>
                 {load === 'error' && stuck !== '' && (
-                  <Text style={{ fontFamily: F.medium, fontSize: 14, color: C.ink, textAlign: 'center', marginTop: 6, lineHeight: 20, maxWidth: 320 }}>
+                  <Text style={{ fontFamily: F.medium, fontSize: 14, color: nightAround ? '#ffffff' : C.ink, textAlign: 'center', marginTop: 6, lineHeight: 20, maxWidth: 320 }}>
                     {stuck === 'gpu'
                       ? tx('After a graphics crash, iOS blocks 3D until the phone restarts. Turn your iPhone off and on, then open the world again.', 'אחרי קריסה של הגרפיקה, iOS חוסם תלת-ממד עד שמפעילים את הטלפון מחדש. כבה והדלק את האייפון, ואז פתח שוב את העולם.')
                       : tx('Tap Try again. From now on the world opens in a lighter mode on this phone.', 'לחץ "נסה שוב". מעכשיו העולם ייפתח בטלפון הזה במצב קל יותר.')}
@@ -647,7 +652,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
                 )}
                 {load === 'error' && (
                   <>
-                    <Text selectable style={{ fontFamily: F.medium, fontSize: 11, color: C.soft, textAlign: 'center', marginTop: 8, maxWidth: 320, wordBreak: 'break-word', overflowWrap: 'anywhere' } as object}>{why}</Text>
+                    <Text selectable style={{ fontFamily: F.medium, fontSize: 11, color: nightAround ? '#c9c2f0' : C.soft, textAlign: 'center', marginTop: 8, maxWidth: 320, wordBreak: 'break-word', overflowWrap: 'anywhere' } as object}>{why}</Text>
                     <Pressable onPress={() => { sfx.tap(); world.current?.dispose(); world.current = null; setWhy(''); setStuck(''); if (stuck !== 'reset') { tierRef.current = 0; try { localStorage.removeItem(QKEY); } catch { /* ignore */ } } setGen(g => g + 1); }} accessibilityRole="button"
                       style={{ marginTop: 12, backgroundColor: C.mint, borderRadius: 999, paddingVertical: 9, paddingHorizontal: 18, borderWidth: 2.5, borderColor: C.line }}>
                       <Text style={{ fontFamily: F.black, fontSize: 15, color: C.onBright }}>{tx('Try again', 'נסה שוב')}</Text>
