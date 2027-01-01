@@ -1,10 +1,13 @@
-// The avatar: Quaternius' Universal Base Characters (CC0) in clothes tailored for them (clothes.ts),
-// recoloured skin and hair, and the Universal Animation Library (CC0) clips plus a few hand-made poses.
+// The avatar: the body and skeleton of Quaternius' Universal Base Characters (CC0) with a head, hair and skin of his own
+// (face.ts), clothes tailored for him (clothes.ts), and the Universal Animation Library (CC0) clips plus hand-made moves.
 import * as THREE from 'three';
 import { clone as skClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 import { Wardrobe } from './clothes';
+import { Drape } from './drapes';
+import { Face, Looks, skinMaterial } from './face';
+import { Rig, benchClip, idleClip, lieClip, reachClip, restHand, shakeClip, sitBackClip, soleProbe, walkClip } from './moves';
 
 export type Body = 'm' | 'f';
 export type Top = 'tee' | 'longsleeve' | 'hoodie' | 'tank' | 'polo';
@@ -21,15 +24,18 @@ export type HumanLook = {
   bottomColor: string;
   shoes: string; // colour
   sole: string;
-  head: number; // head scale, 1 = realistic
+  head: number; // kept from older saved looks; the head now has one natural size (HEAD)
 };
 
 export type Sources = {
   bodies: Record<Body, THREE.Object3D>;
-  hair: Record<string, THREE.Object3D>;
   clips: THREE.AnimationClip[];
+  moves: Record<Body, { clips: THREE.AnimationClip[]; hand: Map<string, THREE.Quaternion> }>; // made for each body's own bones
   clothes: Wardrobe;
+  looks: Looks;
 };
+// the skeleton's head is a little small for the body it carries
+const HEAD = 1.07;
 
 // Body landmarks in the bind (T) pose, in metres.
 function landmarks(mesh: THREE.SkinnedMesh) {
@@ -54,96 +60,6 @@ function mergeTwo(a: THREE.BufferGeometry, b: THREE.BufferGeometry) {
     g.setIndex([...Array.from(a.index.array), ...Array.from(b.index.array, (i) => i + n)]);
   }
   return g;
-}
-
-function skinMaterial(base: THREE.MeshStandardMaterial, skin: string) {
-  const m = base.clone();
-  m.vertexColors = false;
-  m.metalnessMap = null;
-  m.roughnessMap = null;
-  m.roughness = 0.62;
-  m.metalness = 0;
-  const uSkin = { value: new THREE.Color(skin) };
-  const uFootCut = { value: 0.06 };
-  const uSock = { value: 0.135 }; // below this (bind height) the foot is in a sock
-  m.onBeforeCompile = (sh) => {
-    sh.uniforms.uSkin = uSkin;
-    sh.uniforms.uFootCut = uFootCut;
-    sh.uniforms.uSock = uSock;
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vRawY;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRawY = position.y;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uSkin;\nuniform float uFootCut;\nuniform float uSock;\nvarying float vRawY;')
-      .replace('void main() {', 'void main() {\n  if (vRawY < uFootCut) discard; // the foot is inside the shoe')
-      .replace('#include <map_fragment>', `
-        vec4 texel = texture2D( map, vMapUv );
-        float l = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
-        vec3 tone = uSkin * (l / 0.42);
-        diffuseColor.rgb *= mix(texel.rgb, tone, 0.85);
-        // a sock between the shoe and the trouser hem
-        if (vRawY < uSock) diffuseColor.rgb = vec3(0.93, 0.93, 0.95) * (0.9 + 0.1 * texel.r);
-      `);
-  };
-  m.userData.uSkin = uSkin;
-  m.userData.uFootCut = uFootCut;
-  m.userData.uSock = uSock;
-  m.customProgramCacheKey = () => 'skin-tone';
-  return m;
-}
-
-// Lift the mouth corners into a small smile and raise the inner brows, so faces read calm and happy.
-// The lips are found from the skin texture's UV layout (face island, top-left of the atlas).
-function soften(body: THREE.SkinnedMesh, others: THREE.SkinnedMesh[]) {
-  const geo = body.geometry as THREE.BufferGeometry;
-  if (geo.userData.soft) return;
-  geo.userData.soft = true;
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
-  const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
-  body.updateMatrixWorld(true);
-  const toW = body.matrixWorld.clone(), toL = toW.clone().invert();
-  const lips: THREE.Vector3[] = [];
-  const v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    const u = uv.getX(i), w = uv.getY(i);
-    if (u > 0.15 && u < 0.22 && w > 0.245 && w < 0.285) lips.push(v.fromBufferAttribute(pos, i).applyMatrix4(toW).clone());
-  }
-  if (lips.length < 6) return;
-  const cx = lips.reduce((a, p) => a + p.x, 0) / lips.length;
-  const left = lips.reduce((a, p) => (p.x < a.x ? p : a)), right = lips.reduce((a, p) => (p.x > a.x ? p : a));
-  const R = Math.max(0.012, Math.abs(right.x - left.x) * 0.42);
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i).applyMatrix4(toW);
-    for (const c of [left, right]) {
-      const d = v.distanceTo(c);
-      if (d > R) continue;
-      const f = (1 - d / R) ** 2;
-      v.y += 0.0032 * f;
-      v.x += Math.sign(c.x - cx) * 0.0012 * f;
-      v.z -= 0.0012 * f;
-    }
-    v.applyMatrix4(toL);
-    pos.setXYZ(i, v.x, v.y, v.z);
-  }
-  pos.needsUpdate = true;
-  // inner brows up a touch: relaxed instead of stern
-  for (const m of others) {
-    if (!/Hair/i.test((m.material as THREE.Material).name)) continue;
-    const g = m.geometry as THREE.BufferGeometry;
-    if (g.userData.soft) continue;
-    g.userData.soft = true;
-    const p = g.getAttribute('position') as THREE.BufferAttribute;
-    m.updateMatrixWorld(true);
-    const W = m.matrixWorld.clone(), Li = W.clone().invert();
-    for (let i = 0; i < p.count; i++) {
-      v.fromBufferAttribute(p, i).applyMatrix4(W);
-      const inner = Math.max(0, 1 - Math.abs(v.x - cx) / 0.045);
-      v.y += 0.0035 * inner;
-      v.applyMatrix4(Li);
-      p.setXYZ(i, v.x, v.y, v.z);
-    }
-    p.needsUpdate = true;
-  }
 }
 
 // one foot's hold on the floor: where the ball of the foot is planted, its heading, and a step under way
@@ -188,17 +104,23 @@ export class Human {
   onDressed: (() => void) | null = null;
   private wanted: HumanLook | null = null;
   setLook(look: HumanLook) {
-    const kinds = [look.bottom, look.top], C = this.src.clothes;
+    const kinds = [look.bottom, look.top], C = this.src.clothes, K = this.src.looks;
     this.wanted = null;
-    if (!C.has(look.body, kinds)) {
-      // the clothes are on their way: he keeps what he has on (or stays out of sight) until they are here
+    if (!C.has(look.body, kinds) || !K.has(look)) {
+      // the clothes or the hair are on their way: he keeps what he has on (or stays out of sight) until they are here
       this.wanted = look;
-      C.load(look.body, kinds).catch(() => C.load(look.body, kinds)).then(() => { if (this.wanted === look) { this.setLook(look); this.root.visible = true; this.onDressed?.(); } }, () => { this.wanted = null; });
-      if (this.model) return;
-      this.root.visible = false;
+      const get = () => Promise.all([C.load(look.body, kinds), K.load(look)]);
+      get().catch(get).then(() => { if (this.wanted === look) { this.setLook(look); this.root.visible = true; this.onDressed?.(); } }, () => { this.wanted = null; });
+      if (!this.model) this.root.visible = false;
+      return;
     }
     const prevClip = this.current?.getClip().name;
-    if (this.model) { this.root.remove(this.model); this.mixer.stopAllAction(); }
+    if (this.model) {
+      const old = this.model;
+      this.root.remove(old); this.mixer.stopAllAction();
+      // what was made only for the old look leaves the graphics memory, once the new one is on screen
+      setTimeout(() => old.traverse((o) => { const m = o as THREE.SkinnedMesh; if (!m.isMesh) return; if (m.geometry.userData.own) m.geometry.dispose(); (m.material as THREE.Material).dispose(); if (m.isSkinnedMesh) m.skeleton.dispose(); }), 1500);
+    }
     this.look = look;
     // build in a neutral frame: the clothes and shoes are measured from the bind pose
     const keep = { p: this.root.position.clone(), q: this.root.quaternion.clone(), s: this.root.scale.clone() };
@@ -211,85 +133,55 @@ export class Human {
     this.root.add(model);
     model.updateMatrixWorld(true);
     let body: THREE.SkinnedMesh | null = null;
-    const others: THREE.SkinnedMesh[] = [];
     model.traverse((o) => {
       const m = o as THREE.SkinnedMesh;
       if (!m.isSkinnedMesh) return;
-      m.castShadow = true;
-      m.receiveShadow = true;
+      m.castShadow = m.receiveShadow = true;
       m.frustumCulled = false;
-      const mm = m.material as THREE.MeshStandardMaterial;
-      if (/Regular|Male|Female/i.test(mm.name)) body = m;
-      else others.push(m);
+      body = m;
     });
     this.body = body!;
     this.body.skeleton.bones.forEach((b) => this.bones.set(b.name, b));
-    // a gentle smile and softer brows, once per source mesh
-    soften(this.body, others);
-    // skin
-    this.body.material = skinMaterial(this.body.material as THREE.MeshStandardMaterial, look.skin);
-    // brows (hair material) and eyes
-    for (const m of others) {
-      const mm = (m.material as THREE.MeshStandardMaterial).clone();
-      mm.vertexColors = false;
-      if (/Hair/i.test(mm.name)) { mm.color = new THREE.Color(look.hairColor).lerp(new THREE.Color(look.skin), 0.25).multiplyScalar(1.6); mm.roughness = 0.7; mm.transparent = true; mm.opacity = 0.82; }
-      if (/Eye(?!brow)/i.test(mm.name)) { mm.roughness = 0.15; mm.envMapIntensity = 1.2; this.eyelids(mm, m.geometry, look.skin); }
-      m.material = mm;
-    }
-    // hair and beard bound to this skeleton
-    const addHair = (name: string) => {
-      if (!name || name === 'none') return;
-      const src = this.src.hair[name];
-      if (!src) return;
-      src.traverse((o) => {
-        const h = o as THREE.SkinnedMesh;
-        if (!h.isSkinnedMesh) return;
-        const mat = (h.material as THREE.MeshStandardMaterial).clone();
-        mat.color = new THREE.Color(look.hairColor).multiplyScalar(1.75);
-        mat.roughness = 0.62;
-        mat.side = THREE.DoubleSide;
-        const mesh = new THREE.SkinnedMesh(h.geometry, mat);
-        const bones = h.skeleton.bones.map((b) => this.bones.get(b.name)!);
-        mesh.bind(new THREE.Skeleton(bones, h.skeleton.boneInverses), this.body.bindMatrix);
-        mesh.castShadow = true;
-        mesh.frustumCulled = false;
-        this.body.parent!.add(mesh);
-      });
-    };
-    this.measureHandAndMouth();
-    addHair(look.hair);
-    addHair(look.beard);
+    this.body.material = skinMaterial(K.t(`body_${look.body}_c`), K.t(`body_${look.body}_n`), look, false);
+    this.face = new Face(this.body, this.bones.get('Head')!, K, look);
+    this.mouth = this.face.mouthAt(K, look.body);
+    this.eyesMid = this.face.eyesAt(K, look.body);
+    this.measureHand();
     // clothes grown from the body
     const L = landmarks(this.body);
     // which way the face and the chest point, in the Head and spine_03 bones' own frames (he faces +z when built)
     for (const [n, out] of [['Head', this.headFwd], ['spine_03', this.chestFwd]] as const) { const b = this.bones.get(n); if (b) out.set(0, 0, 1).applyQuaternion(worldQ(b, new THREE.Quaternion()).invert()); }
-    // where the balls of the feet stand in the calm idle (its legs are the bind pose), relative to him
-    for (const sd of ['l', 'r'] as const) { const b = this.body.skeleton.bones.find((x) => x.name === 'ball_' + sd); if (b) { const v = new THREE.Vector3().setFromMatrixPosition(b.matrixWorld); this.stance[sd].set(v.x, 0, v.z); } }
+    this.faceQ.copy(worldQ(this.bones.get('Head')!, new THREE.Quaternion())).invert();
     const sole = new THREE.Color(look.sole), upper = new THREE.Color(look.shoes);
-    if (C.has(look.body, kinds)) {
-      const parent = this.body.parent!;
-      parent.add(C.wear(this.body, look.body, look.bottom, look.bottomColor, look.top), C.wear(this.body, look.body, look.top, look.topColor));
-      C.cover(this.body, look.body, kinds);
-    }
+    const worn = [C.wear(this.body, look.body, look.bottom, look.bottomColor, look.top), C.wear(this.body, look.body, look.top, look.topColor)];
+    this.body.parent!.add(...worn);
+    this.nets.forEach((n) => n.dispose());
+    this.nets = worn.map((w) => w.userData.drape as Drape);
+    C.cover(this.body, look.body, kinds);
     this.addSneakers(L, upper, sole);
-    this.setHead(look.head);
+    for (const sd of ['l', 'r'] as const) { const b = this.bones.get('ball_' + sd); if (b) this.ballRest[sd].copy(b.quaternion); }
+    this.bones.get('Head')?.scale.setScalar(HEAD);
     this.root.position.copy(keep.p);
     this.root.quaternion.copy(keep.q);
     this.root.scale.copy(keep.s);
     // animation
     this.mixer = new THREE.AnimationMixer(model);
     this.actions.clear();
-    for (const clip of this.src.clips) this.actions.set(clip.name, this.mixer.clipAction(clip));
+    for (const clip of [...this.src.clips, ...this.src.moves[look.body].clips]) this.actions.set(clip.name, this.mixer.clipAction(clip));
     this.current = null;
     this.measureWalk();
     this.feetReset();
-    this.play(prevClip || 'Idle_Loop', 0);
+    // his clothes were hung on him in his calm stand
+    this.play('Idle_Calm', 0); this.mixer.update(0); this.root.updateMatrixWorld(true);
+    this.nets.forEach((n) => n.learn());
+    this.play(prevClip || 'Idle_Calm', 0);
   }
 
   // ---- feet that stick ----
   // The walk clip is in place (no root motion): its stance foot travels backwards under the body at the speed the
   // clip "walks". Measured once here, so the game can play it exactly as fast as he really moves.
   walkSpeed = 0.98; // m/s covered by Walk_Loop at timeScale 1 (measured from the stance foot)
+  private shortSpeed = 0.5; // the same for Walk_Short
   contactY = 0.022; // a ball bone lower than this (above the floor) is planted
   standY = 0.0155; // height of the ball bone above the floor with the foot flat (from the walk's stance)
   private flatQ = { l: new THREE.Quaternion(), r: new THREE.Quaternion() }; // a flat foot, relative to him
@@ -331,15 +223,30 @@ export class Human {
     v.sort((a, b) => a - b);
     const med = v.length ? v[v.length >> 1] : 0;
     if (med > 0.3 && med < 3) this.walkSpeed = med;
+    const b = this.actions.get('Walk_Short');
+    if (b) {
+      b.reset(); b.setEffectiveWeight(1); b.play();
+      const z: number[] = [], y: number[] = [], w: number[] = [];
+      for (let i = 0; i <= N; i++) { b.time = (dur * i) / N; this.mixer.update(0); this.root.updateMatrixWorld(true); p.setFromMatrixPosition(ball.matrixWorld).applyMatrix4(inv); z.push(p.z); y.push(p.y); }
+      for (let i = 1; i <= N; i++) if (y[i] < lo + 0.004 && y[i - 1] < lo + 0.004) w.push(-(z[i] - z[i - 1]) / (dur / N));
+      w.sort((m, n) => m - n); if (w.length && w[w.length >> 1] > 0.15) this.shortSpeed = w[w.length >> 1];
+      b.stop();
+    }
     this.contactY = lo + 0.0065;
+    // where the balls of the feet stand in the calm idle, relative to him
+    const idle = this.actions.get('Idle_Calm');
+    if (!idle) return;
+    idle.reset(); idle.setEffectiveWeight(1); idle.play(); idle.time = 0; this.mixer.update(0); this.root.updateMatrixWorld(true);
+    for (const sd of ['l', 'r'] as const) { const b = this.bones.get('ball_' + sd); if (b) this.stance[sd].setFromMatrixPosition(b.matrixWorld).applyMatrix4(inv).setY(0); }
+    idle.stop();
   }
   /** 0/1 set by the world each frame: plant and hold the feet (walking or standing on the floor) */
   footOn = 0;
   /** standing still (or stepping round on the spot): both feet count as planted, even mid-blend */
   footHold = false;
   private footK = 0;
+  private ballRest = { l: new THREE.Quaternion(), r: new THREE.Quaternion() };
   private idleW = 0;
-  static HIP_DROP = 0.05; // soft knees: a straight knee makes the IK jumpy (1 cm shorter = ~18° more bend)
   feet: Record<'l' | 'r', Foot> = { l: newFoot(), r: newFoot() };
   private lastRoot = new THREE.Vector3();
   private lastYaw = 0;
@@ -449,15 +356,17 @@ export class Human {
       _q0.copy(T.quaternion); _q1.copy(C.quaternion); _q2.copy(Fb.quaternion);
       const fy = ab.y + (r.position.y + this.standY - ab.y) * flat;
       if (F.w > 0.001 || stepping) _tg.set(F.lock.x, fy + lift, F.lock.z); else _tg.set(ab.x, fy + lift, ab.z);
-      this.legIK(s, _tg, F.w > 0.001 || stepping ? wrapA(F.yaw - yaw) : 0, flat);
-      // the sole never goes into the floor (a rigid shoe rolls onto its toe instead of bending)
+      const turn = F.w > 0.001 || stepping ? wrapA(F.yaw - yaw) : 0;
+      // the sole never goes into the floor: as he will hold the foot, how far below the ball its lowest point lies
       const S = this.sole[s];
       if (S.length) {
+        _qp.copy(r.quaternion).multiply(this.flatQ[s]); _qd.copy(worldQ(Fb, _qF)).slerp(_qp, flat); _qY.setFromAxisAngle(_Y, turn).multiply(_qd);
+        _qC.copy(B.quaternion).multiply(_qp.copy(this.ballRest[s]).invert()); // how far the toes are bent
         let lo = 9;
-        for (const q of S) lo = Math.min(lo, _u1.copy(q).applyMatrix4(Fb.matrixWorld).y);
-        const under = r.position.y + 0.001 - lo;
-        if (under > 0.0005) { _tg.copy(_ab.setFromMatrixPosition(this.bones.get('ball_' + s)!.matrixWorld)); _tg.y += under; this.legIK(s, _tg, 0, 0); }
+        S.forEach((q, i) => { _u1.copy(q).sub(B.position); if (i === 2) _u1.applyQuaternion(_qC); lo = Math.min(lo, _u1.applyQuaternion(_qY).y); });
+        _tg.y = Math.max(_tg.y, r.position.y + 0.001 - lo);
       }
+      this.legIK(s, _tg, turn, flat);
       // fade the whole correction in and out with the feet (no snap when a seat, the bed or a clip takes the legs)
       if (this.footK < 0.999) {
         T.quaternion.copy(_q0.slerp(T.quaternion, this.footK)); C.quaternion.copy(_q1.slerp(C.quaternion, this.footK)); Fb.quaternion.copy(_q2.slerp(Fb.quaternion, this.footK));
@@ -476,7 +385,7 @@ export class Human {
           const e = Math.max(Math.hypot(F.lock.x - ab.x, F.lock.z - ab.z) / 0.03, Math.abs(wrapA(F.yaw - yaw)) / 0.22);
           if (e > bestE) { bestE = e; best = s; }
         }
-        if (best) this.feet[best].step = { t: 0, dur: 0.4, p0: new THREE.Vector3(), y0: 0, p1: null, y1: 0, lift: 0.04, started: false };
+        if (best) this.feet[best].step = { t: 0, dur: 0.46, p0: new THREE.Vector3(), y0: 0, p1: null, y1: 0, lift: 0.04, started: false };
       }
     }
   }
@@ -497,10 +406,10 @@ export class Human {
     const la = k.distanceTo(h), lb = a.distanceTo(k);
     const dv = _dv.subVectors(at, h), len = dv.length();
     if (len < 1e-4) return;
-    // soft reach: near full stretch the leg eases toward straight instead of snapping (a knee near straight turns
-    // ~18° for 1 cm, so a hard limit popped it whenever a target crossed it)
-    const max = la + lb - 0.002, SOFT = 0.035;
-    const dist = len < max - SOFT ? Math.max(0.08, len) : max - SOFT * Math.exp(-(len - (max - SOFT)) / SOFT);
+    // the clip's own stretch is always right (no correction gives the clip back exactly); past it the leg eases toward
+    // straight instead of snapping there (near straight, a centimetre turns the knee by 18°)
+    const len0 = a.distanceTo(h), room = Math.max(0.0008, la + lb - 0.0012 - len0);
+    const dist = len <= len0 ? Math.max(0.08, len) : len0 + room * (1 - Math.exp(-(len - len0) / room));
     const dir = dv.multiplyScalar(1 / len);
     // the knee points where the clip's thigh says it does (the knee is a hinge fixed in the thigh): smooth through
     // every blend, defined even for a straight leg (the knee position's offset is noise there), and a zero
@@ -524,8 +433,7 @@ export class Human {
   }
 
   // Sneakers, measured from the foot itself: every vertex that moves with the foot gives the shoe its length,
-  // width and toe-box height, so the shoe hugs the foot. Built in the mesh's bind space, then moved into the foot
-  // bone's space through the skeleton's inverse bind matrix, so it follows any animation exactly.
+  // width and toe-box height, so the shoe hugs the foot. Built in the bind space and hung on the foot and its toes.
   footCut = 0.06;
   sole: Record<'l' | 'r', THREE.Vector3[]> = { l: [], r: [] };
   shoes: Partial<Record<'l' | 'r', THREE.Mesh>> = {};
@@ -541,7 +449,6 @@ export class Human {
     const tint = [upper, sole, lum > 0.55 ? new THREE.Color('#2c4a7c') : upper.clone().lerp(white, 0.75), lum > 0.6 ? white : upper.clone().lerp(white, 0.85), upper.clone().lerp(new THREE.Color('#8d8a86'), 0.6).multiplyScalar(0.55), upper.clone().lerp(black, lum > 0.4 ? 0.45 : 0.3)];
     const LEN = 0.294, HEEL = 0.061; // the model's length; the foot below this height is inside the shoe
     let cut = 0;
-    const made: { mesh: THREE.Mesh; bone: THREE.Bone }[] = [];
     for (const side of ['l', 'r'] as const) {
       const fi = bones.findIndex((b) => b.name === 'foot_' + side), bi = bones.findIndex((b) => b.name === 'ball_' + side);
       if (fi < 0 || bi < 0) continue;
@@ -564,26 +471,29 @@ export class Human {
       const k = (hi - lo) / LEN, out = side === 'r' ? 1 : -1; // the model is a right shoe; the left one is its mirror
       const at = (x: number, y: number, q: number) => new THREE.Vector3(A.x + f.x * (lo + x * k) + r.x * q * out * k, y * k, A.z + f.z * (lo + x * k) + r.z * q * out * k);
       const p0 = src.getAttribute('position'), n0 = src.getAttribute('normal'), c0 = src.getAttribute('_c'), n = p0.count, P = new Float32Array(n * 3), N = new Float32Array(n * 3), C = new Float32Array(n * 3);
-      const o = at(0, 0, 0);
+      const o = at(0, 0, 0), long = this.look.bottom !== 'shorts';
       for (let i = 0; i < n; i++) {
-        at(p0.getX(i), p0.getY(i), p0.getZ(i)).toArray(P, i * 3);
+        const q = at(p0.getX(i), p0.getY(i), p0.getZ(i)), up = long ? 0.13 * THREE.MathUtils.smoothstep(q.y, 0.062, 0.092) : 0; // (under a trouser leg the shoe's top draws in, so it never shows through)
+        q.x += (A.x - q.x) * up; q.z += (A.z + f.z * 0.02 - q.z) * up; q.toArray(P, i * 3);
         at(n0.getX(i), n0.getY(i), n0.getZ(i)).sub(o).normalize().toArray(N, i * 3);
         tint[Math.min(5, Math.round(c0.getX(i)))].toArray(C, i * 3);
       }
       const g = new THREE.BufferGeometry(), idx = Array.from(src.index!.array);
       if (out < 0) for (let i = 0; i < idx.length; i += 3) { const t = idx[i]; idx[i] = idx[i + 1]; idx[i + 1] = t; }
-      g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(N, 3)); g.setAttribute('color', new THREE.BufferAttribute(C, 3)); g.setIndex(idx);
-      g.applyMatrix4(inv[fi]);
-      const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 }));
+      g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.BufferAttribute(N, 3)); g.setAttribute('color', new THREE.BufferAttribute(C, 3)); g.setIndex(idx); g.userData.own = true;
+      // it bends where his toes bend, as he rolls over them
+      const SI = new Uint16Array(n * 4), SW = new Float32Array(n * 4), bend = (B.x - A.x) * f.x + (B.z - A.z) * f.z;
+      for (let i = 0; i < n; i++) { const w = THREE.MathUtils.smoothstep((P[i * 3] - A.x) * f.x + (P[i * 3 + 2] - A.z) * f.z, bend - 0.018, bend + 0.030); SI[i * 4] = fi; SI[i * 4 + 1] = bi; SW[i * 4] = 1 - w; SW[i * 4 + 1] = w; }
+      g.setAttribute('skinIndex', new THREE.BufferAttribute(SI, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(SW, 4));
+      const mesh = new THREE.SkinnedMesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 }));
+      mesh.bind(body.skeleton, body.bindMatrix); mesh.frustumCulled = false; mesh.userData.toFoot = inv[fi].clone();
       mesh.castShadow = mesh.receiveShadow = true;
-      made.push({ mesh, bone: bones[fi] });
+      body.parent!.add(mesh);
       // the bottom of the sole at the heel, the ball and the toe, in the foot bone's space (keeps the sole out of the floor)
       this.sole[side] = [at(0.012, 0, 0), at(LEN * 0.7, 0, 0.012), at(LEN - 0.012, 0.0085, 0.005)].map((p) => p.applyMatrix4(inv[fi]));
       this.shoes[side] = mesh;
       cut = Math.max(cut, HEEL * k);
     }
-    // bind-space vertices are relative to the skinned mesh: put the shoe under the bone with no extra offset
-    for (const m of made) m.bone.add(m.mesh);
     this.footCut = cut;
     const u = (body.material as THREE.Material).userData;
     if (u.uFootCut) u.uFootCut.value = this.footCut;
@@ -609,7 +519,7 @@ export class Human {
       const h0 = S[0].clone().applyQuaternion(flat), t0 = S[2].clone().applyQuaternion(flat);
       const turn = new THREE.Quaternion().setFromAxisAngle(_Y, Math.atan2(toe.x - heel.x, toe.z - heel.z) - Math.atan2(t0.x - h0.x, t0.z - h0.z));
       const q = turn.multiply(flat);
-      const g = m.geometry.clone().applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(q));
+      const g = m.geometry.clone().applyMatrix4(m.userData.toFoot as THREE.Matrix4).applyMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(q));
       // lowest point of the sole just on the floor; the heel where it is now
       g.computeBoundingBox();
       const hNow = S[0].clone().applyQuaternion(q);
@@ -638,11 +548,6 @@ export class Human {
     if (u.uFootCut) u.uFootCut.value = on ? this.footCut : -1; // in socks: the whole foot shows
   }
 
-  setHead(s: number) {
-    const h = this.bones.get('Head');
-    if (h) h.scale.setScalar(s);
-  }
-
   play(name: string, fade = 0.25, once = false) {
     const a = this.actions.get(name);
     if (!a || a === this.current) return a;
@@ -658,6 +563,16 @@ export class Human {
     else if (this.current) this.current.stop();
     this.current = a;
     return a;
+  }
+
+  /** walking at v m/s: slow steps are shorter as well as slower, never a full stride in slow motion */
+  walkAt(v: number) {
+    const A = this.actions.get('Walk_Loop'), B = this.actions.get('Walk_Short');
+    if (!A || !B) return;
+    if (this.current !== A) { this.play('Walk_Loop', 0.3); A.time = 0.30 * A.getClip().duration; } // from the passing pose: one foot under him, the other about to swing
+    if (!B.isRunning() || B.getEffectiveWeight() === 0) { B.reset(); B.setLoop(THREE.LoopRepeat, Infinity); B.play(); B.fadeIn(0.3); }
+    const k = THREE.MathUtils.smoothstep(v, this.shortSpeed * 0.75, this.walkSpeed * 0.97), pace = Math.max(0.2, v / (this.shortSpeed + (this.walkSpeed - this.shortSpeed) * k));
+    A.weight = Math.max(0.001, k); B.weight = Math.max(0.001, 1 - k); B.time = A.time; A.timeScale = B.timeScale = pace;
   }
 
   /** hold two clips mixed by w (0 = a, 1 = b), for moves the game drives itself frame by frame (lying down,
@@ -678,7 +593,7 @@ export class Human {
     if (w >= 1) A.stop();
   }
 
-  relax = 0.8; // 0 = clip as authored, 1 = straight open hands
+  relax = 0.85; // 0 = the clip's own fingers, 1 = a hand at rest
   // ---- holding things and bringing them to the mouth ----
   grip = 0; // 0..1 the right hand closes around what it holds
   carry = 0; // 0..1 the right arm holds a drink in front of the waist (elbow bent, can upright)
@@ -690,18 +605,17 @@ export class Human {
     pos: THREE.Vector3; quat: THREE.Quaternion; // where a 3.3 cm cylinder sits in the closed hand (hand-bone space)
     curl: { bone: string; axis: THREE.Vector3; angle: number }[];
   } = null;
+  private fingers = new THREE.Vector3(0, 1, 0); // along the right hand, wrist to knuckles, in the hand's own space
   private mouth: THREE.Vector3 | null = null; // lips, in head-bone space
-  private measureHandAndMouth() {
+  private eyesMid = new THREE.Vector3(); // between the eyes, in head-bone space
+  face!: Face;
+  private nets: Drape[] = [];
+  wind: THREE.Vector3 | null = null; // the breeze where he is (m/s²), or none indoors
+  private measureHand() {
     const body = this.body, bones = body.skeleton.bones, inv = body.skeleton.boneInverses;
     const idx = (n: string) => bones.findIndex((b) => b.name === n);
     const at = (n: string) => { const i = idx(n); return i < 0 ? null : new THREE.Vector3().setFromMatrixPosition(inv[i].clone().invert()); };
     const rotInv = (n: string) => { const i = idx(n); const q = new THREE.Quaternion(); inv[i].decompose(new THREE.Vector3(), q, new THREE.Vector3()); return q; };
-    // the mouth: centre of the lip vertices (found by their place on the face texture)
-    const geo = body.geometry, pos = geo.getAttribute('position') as THREE.BufferAttribute, uv = geo.getAttribute('uv') as THREE.BufferAttribute;
-    const c = new THREE.Vector3(); let n = 0; const v = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) { const u = uv.getX(i), w = uv.getY(i); if (u > 0.15 && u < 0.22 && w > 0.245 && w < 0.285) { c.add(v.fromBufferAttribute(pos, i).applyMatrix4(body.bindMatrix)); n++; } }
-    const hi = idx('Head');
-    this.mouth = n > 5 && hi >= 0 ? c.multiplyScalar(1 / n).applyMatrix4(inv[hi]) : null;
     // the right hand: wrist, knuckles and palm direction in bind space
     const W = at('hand_r'), M = at('middle_01_r'), I = at('index_01_r'), P = at('pinky_01_r');
     if (!W || !M || !I || !P) { this.hand = null; return; }
@@ -711,6 +625,7 @@ export class Human {
     if (nrm.y > 0) nrm.negate(); // in the bind pose the palms face down
     const C = W.clone().lerp(M, 0.78).addScaledVector(nrm, 0.033 + 0.011);
     const hq = rotInv('hand_r');
+    this.fingers.copy(d).applyQuaternion(hq);
     const pos2 = C.clone().applyMatrix4(inv[idx('hand_r')]);
     const qWorld = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), u); // cylinder axis along the palm width, top at the index side
     const quat = hq.clone().multiply(qWorld);
@@ -732,6 +647,14 @@ export class Human {
   holdPose(r = 0.033) {
     if (!this.hand) return { pos: new THREE.Vector3(0, 0.09, 0.04), quat: new THREE.Quaternion() };
     return { pos: this.hand.pos.clone(), quat: this.hand.quat.clone(), r };
+  }
+  /** where a cigarette sits: between the first two fingers, its filter on the palm side (in the first finger's space) */
+  cigPose() {
+    const bones = this.body.skeleton.bones, inv = this.body.skeleton.boneInverses, at = (n: string) => new THREE.Vector3().setFromMatrixPosition(inv[bones.findIndex((b) => b.name === n)].clone().invert());
+    const c = at('index_02_r').lerp(at('middle_02_r'), 0.5), i = bones.findIndex((b) => b.name === 'index_01_r');
+    const m = new THREE.Matrix4().makeRotationX(Math.PI).setPosition(c.x, c.y + 0.012, c.z).premultiply(inv[i]), pos = new THREE.Vector3(), quat = new THREE.Quaternion();
+    m.decompose(pos, quat, new THREE.Vector3());
+    return { bone: bones[i], pos, quat };
   }
   // two-bone IK for the right arm toward the mouth, blended over the animation by `reach`
   private tmp = { a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), q: new THREE.Quaternion(), q2: new THREE.Quaternion() };
@@ -757,8 +680,15 @@ export class Human {
     const axisNow = new THREE.Vector3(0, 1, 0).applyQuaternion(heldQ);
     const fix = new THREE.Quaternion().setFromUnitVectors(axisNow, want);
     const handQ = fix.multiply(wq(H)); // target world rotation of the hand
+    if (this.held.userData.kind === 'cig') {
+      // the hand comes up in front of his chin, fingers up and across, not over his eyes
+      const f = this.fingers.clone().applyQuaternion(handQ), to = new THREE.Vector3(0, 0.62, 0).addScaledVector(new THREE.Vector3(0, 1, 0).cross(fwd), 0.78);
+      for (const q of [f, to]) q.addScaledVector(want, -q.dot(want)).normalize();
+      const roll = Math.atan2(new THREE.Vector3().crossVectors(f, to).dot(want), f.dot(to));
+      handQ.premultiply(new THREE.Quaternion().setFromAxisAngle(want, roll * ez));
+    }
     // 2) wrist target: so the can's top lands on the lips
-    const topInHand = this.held.position.clone().add(this.heldTop.clone().applyQuaternion(this.held.quaternion));
+    const topInHand = H.worldToLocal(this.held.localToWorld(this.heldTop.clone()));
     const target = mouth.clone().sub(topInHand.applyQuaternion(handQ));
     // 3) two-bone solve with the elbow down and out
     const s = wp(S), e = wp(E), w = wp(H);
@@ -888,7 +818,9 @@ export class Human {
   private gHas = false;
   private headFwd = new THREE.Vector3(0, 0, 1);
   private chestFwd = new THREE.Vector3(0, 0, 1);
-  /** the head's forward direction in the world now (for tests) */
+  /** his lips, in the world */
+  lips(out: THREE.Vector3) { const h = this.bones.get('Head'); return h && this.mouth ? h.localToWorld(out.copy(this.mouth)) : out; }
+  /** the head's forward direction in the world now */
   headForward(out = new THREE.Vector3()) { const h = this.bones.get('Head'); if (!h) return out.set(0, 0, 1); h.updateWorldMatrix(true, false); return out.copy(this.headFwd).applyQuaternion(worldQ(h, new THREE.Quaternion())).normalize(); }
   private stepGaze(dt: number) {
     const on = this.gazeAt && !this.lying && this.upright > 0.9 ? 1 : 0;
@@ -951,53 +883,96 @@ export class Human {
   // a calm, living layer on top of the clips: breathing, a soft look-around, chin slightly up
   calm = 1;
   private life = 0;
-  static tune = { chinAxis: 'x', chin: -0.2, lookAxis: 'y', look: 0.16, breathAxis: 'x', breath: 0.018 };
+  static tune = { chinAxis: 'x', chin: -0.03, lookAxis: 'y', look: 0.14, breathAxis: 'x', breath: 0.006 };
   lying = false; // straight legs for lying in bed
-  pillow = 0.62; // how far the neck bends forward to rest the head on a pillow (radians, split neck/head)
+  pillow = 0; // how far the neck bends forward to rest the head on a pillow (radians, split neck/head)
   asleep = 0; // 0..1 the face turns a little to the side
   private rest = new Map<string, THREE.Quaternion>();
   private legRest = new Map<string, THREE.Quaternion>();
-  private pelvisRest = new THREE.Vector3();
   // what the clips left on each bone before the procedural layers (breathing, pillow, look, IK) were added.
   // The mixer skips writing a bone whose value did not change, so for a clip that holds still (Lie_Back) the
   // layers would pile up frame after frame (the head spun round in bed). Restoring this first makes every
   // layer an offset on the clip, never a running sum.
   // ---- eyelids: drawn on the eyeballs themselves, a skin-coloured lid that comes down over the eye
   eyesShut = false; // set by the world while he sleeps
-  private lid = { value: 0 }; // 0 open .. 1 closed
+  /** his mood, set by the world: how much he smiles, whether he talks or chews (0..1) */
+  smile = 0.34;
+  talk = 0;
+  chew = 0;
   private blinkIn = 2;
   private blinkT = -1;
-  private eyelids(m: THREE.MeshStandardMaterial, g: THREE.BufferGeometry, skin: string) {
-    g.computeBoundingBox();
-    const b = g.boundingBox!, uE = { value: new THREE.Vector4(0, (b.min.y + b.max.y) / 2, (b.max.y - b.min.y) / 2, 0) }, uLid = this.lid, uSk = { value: new THREE.Color(skin).multiplyScalar(0.60) };
-    uE.value.x = b.max.x - uE.value.z; // the middle of one eye, left or right alike
-    m.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, { uE, uLid, uSk });
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vEye;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvEye = position;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uE; uniform float uLid; uniform vec3 uSk; varying vec3 vEye; float gLid = 0.0;')
-        .replace('#include <map_fragment>', `#include <map_fragment>
-          {
-            // across and up the eyeball, in its own radius; the lid's edge is a soft arch when open and hangs lower when closed
-            vec2 q = vec2((abs(vEye.x) - uE.x) / uE.z, (vEye.y - uE.y) / uE.z); float edge = mix(1.05, -0.345 + 0.30 * q.x * q.x, uLid), w = fwidth(q.y) + 0.02;
-            gLid = smoothstep(edge - w, edge + w, q.y); float lash = 1.0 - smoothstep(0.03, 0.09 + w, abs(q.y - edge));
-            vec3 lid = uSk * (0.80 + 0.28 * smoothstep(-0.5, 0.5, q.y)) * (1.0 - 0.35 * smoothstep(0.45, 0.75, q.y));
-            diffuseColor.rgb = mix(diffuseColor.rgb, lid, gLid); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.02, 0.014, 0.01), lash * smoothstep(0.0, 0.15, uLid) * 0.9);
-          }`)
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.62, gLid);');
-    };
-    m.customProgramCacheKey = () => 'eyelid';
-  }
   private blink(dt: number) {
-    if (this.eyesShut) { this.lid.value += (1 - this.lid.value) * (1 - Math.exp(-dt * 2.5)); this.blinkT = -1; return; }
+    const A = this.face.amount;
+    if (this.eyesShut) { A.blink += (1 - A.blink) * (1 - Math.exp(-dt * 2.5)); this.blinkT = -1; return; }
     if (this.blinkT >= 0) {
       this.blinkT += dt;
-      const t = this.blinkT / 0.19; // down fast, up a little slower
-      this.lid.value = t < 0.35 ? t / 0.35 : t < 0.5 ? 1 : Math.max(0, 1 - (t - 0.5) / 0.5);
-      if (t >= 1) { this.blinkT = -1; this.lid.value = 0; this.blinkIn = Math.random() < 0.18 ? 0.12 : 1.8 + Math.random() * 4; }
+      const t = this.blinkT / 0.21; // down fast, up a little slower
+      A.blink = t < 0.32 ? THREE.MathUtils.smoothstep(t, 0, 0.32) : t < 0.44 ? 1 : 1 - THREE.MathUtils.smoothstep(t, 0.44, 1);
+      if (t >= 1) { this.blinkT = -1; A.blink = 0; this.blinkIn = Math.random() < 0.18 ? 0.12 : 1.8 + Math.random() * 4; }
       return;
     }
-    if (this.lid.value > 0.001) { this.lid.value = Math.max(0, this.lid.value - dt * 1.6); return; } // waking up: the lids open slowly
+    if (A.blink > 0.001) { A.blink = Math.max(0, A.blink - dt * 1.6); return; } // waking up: the lids open slowly
     if (dt > 0 && (this.blinkIn -= dt) <= 0) this.blinkT = 0;
+  }
+  /** the small life of a face: a smile that comes and goes, brows that answer, a jaw that talks or chews */
+  private browT = 0;
+  private express(dt: number) {
+    const A = this.face.amount, t = this.life, k = 1 - Math.exp(-dt * 5), sl = this.eyesShut ? 1 : 0;
+    const smile = sl ? 0.06 : THREE.MathUtils.clamp(this.smile + 0.10 * Math.sin(t * 0.21) * Math.sin(t * 0.083 + 1), 0, 1);
+    A.smile += (smile - A.smile) * k * 0.5;
+    if ((this.browT -= dt) < 0) this.browT = 3 + Math.random() * 6;
+    const lift = sl ? 0 : Math.max(0, this.gPitch) * 0.9 + (this.browT < 0.9 && this.talk > 0 ? 0.35 : 0) + 0.06 * Math.sin(t * 0.37);
+    A.brow += (THREE.MathUtils.clamp(lift, -0.1, 0.8) - A.brow) * k;
+    // talking: syllables of uneven strength; chewing: a slow, closed, regular bite
+    const syl = Math.max(0, Math.sin(t * 17) * 0.6 + Math.sin(t * 11.3 + 1.1) * 0.5) * (0.55 + 0.45 * Math.sin(t * 2.3)), bite = 0.5 - 0.5 * Math.cos(t * 2 * Math.PI * 1.35);
+    const jaw = this.talk * (0.12 + 0.85 * syl) + this.chew * 0.20 * bite + this.reach * 0.30 * (this.chew > 0 ? 0 : 1);
+    A.jaw += (THREE.MathUtils.clamp(jaw, 0, 1) - A.jaw) * (1 - Math.exp(-dt * 22));
+    this.face.apply();
+  }
+  /** the eyes lead the head: they jump to a new point at once and hold it while the head comes round */
+  private eyeY = 0;
+  private eyeP = 0;
+  private dart = { y: 0, p: 0, t: 0 };
+  private stepEyes(dt: number) {
+    const head = this.bones.get('Head')!;
+    head.updateWorldMatrix(true, true);
+    let y = 0, p = 0;
+    if ((this.dart.t -= dt) <= 0) { this.dart.t = 0.7 + Math.random() * 2.2; this.dart.y = (Math.random() - 0.5) * 0.14; this.dart.p = (Math.random() - 0.5) * 0.06; }
+    if (!this.eyesShut) {
+      if (this.gHas && this.lookW > 0.3) {
+        const e = _h.copy(this.eyesMid).applyMatrix4(head.matrixWorld), q = _qd.copy(worldQ(head, _qF)).multiply(this.faceQ), d = _dv.subVectors(this.gRaw, e).applyQuaternion(q.invert());
+        y = Math.atan2(d.x, d.z); p = Math.atan2(d.y, Math.hypot(d.x, d.z));
+      }
+      y = THREE.MathUtils.clamp(y + this.dart.y, -0.55, 0.55); p = THREE.MathUtils.clamp(p + this.dart.p * 0.7, -0.42, 0.30);
+    }
+    const k = 1 - Math.exp(-dt / 0.022);
+    this.eyeY += (y - this.eyeY) * k; this.eyeP += (p - this.eyeP) * k;
+    this.face.aim(this.eyeY, this.eyeP);
+  }
+  private faceQ = new THREE.Quaternion(); // from the head bone's own frame to the face's (x his left, y up, z forward)
+  /** his weight: he leans into setting off and back into stopping, and into the inside of a bend */
+  private bodyP = new THREE.Vector3();
+  private bodyYaw = 0;
+  private bodyV = 0;
+  private leanF = { x: 0, v: 0 };
+  private leanS = { x: 0, v: 0 };
+  private stepBody(dt: number) {
+    const r = this.root;
+    if (dt <= 0) return;
+    const dx = r.position.x - this.bodyP.x, dz = r.position.z - this.bodyP.z, dy = wrapA(r.rotation.y - this.bodyYaw), jump = Math.hypot(dx, dz) > 0.3 || Math.abs(dy) > 0.7;
+    this.bodyP.copy(r.position); this.bodyYaw = r.rotation.y;
+    const on = this.footOn > 0 && !jump && !this.lying, v = on ? (dx * Math.sin(r.rotation.y) + dz * Math.cos(r.rotation.y)) / dt : 0, w = on ? THREE.MathUtils.clamp(dy / dt, -3, 3) : 0;
+    const acc = THREE.MathUtils.clamp((v - this.bodyV) / 0.12, -2.5, 2.5); this.bodyV += (v - this.bodyV) * (1 - Math.exp(-dt / 0.12));
+    const want = [THREE.MathUtils.clamp(acc * 0.050 + this.bodyV * 0.022, -0.075, 0.10), THREE.MathUtils.clamp(-this.bodyV * w * 0.055, -0.09, 0.09)];
+    [this.leanF, this.leanS].forEach((S, i) => { const n = Math.ceil(dt / 0.02), h = dt / n; for (let k = 0; k < n; k++) { S.v += ((want[i] - S.x) * 70 - S.v * 13) * h; S.x += S.v * h; } });
+    if (Math.abs(this.leanF.x) + Math.abs(this.leanS.x) < 1e-4) return;
+    r.updateMatrixWorld(true);
+    const side = _u1.set(1, 0, 0).applyQuaternion(r.quaternion), ahead = _u2.set(0, 0, 1).applyQuaternion(r.quaternion);
+    for (const [n, k] of [['pelvis', 0.45], ['spine_01', 0.35], ['spine_02', 0.30], ['neck_01', -0.35], ['Head', -0.35]] as const) {
+      const b = this.bones.get(n); if (!b) continue;
+      _qd.setFromAxisAngle(side, this.leanF.x * k).multiply(_qY.setFromAxisAngle(ahead, this.leanS.x * k)).multiply(worldQ(b, _qC));
+      worldQ(b.parent!, _qp); b.quaternion.copy(_qp.invert().multiply(_qd)); b.updateMatrixWorld(true);
+    }
   }
   private post = new Map<THREE.Object3D, THREE.Quaternion>();
   private upright = 1;
@@ -1007,27 +982,16 @@ export class Human {
     this.mixer.update(dt);
     if (!this.post.size) this.bones.forEach((b) => this.post.set(b, new THREE.Quaternion()));
     this.post.forEach((q, b) => q.copy(b.quaternion));
-    // straight, relaxed legs while standing calm or lying, blended in with the clip's own weight (a hard switch
-    // at the end of a crossfade made the knees pop by ~40° in one frame)
-    // the calm idle's real weight, also while it fades out (a switch to 0 when another clip takes over popped the legs)
-    const ic = this.actions.get('Idle_Calm');
-    const cw = ic && ic.isRunning() && ic.enabled ? ic.getEffectiveWeight() : 0;
-    this.idleW = this.lying ? 0 : cw;
-    const legK = this.lying ? 1 : cw;
-    if (legK > 0.001) {
-      if (!this.legRest.size) this.src.bodies[this.look.body].traverse((o) => {
-        if (/^(thigh|calf|foot|ball)_[lr]$/.test(o.name)) this.legRest.set(o.name, o.quaternion.clone());
-        if (o.name === 'pelvis') this.pelvisRest.copy(o.position);
-      });
-      this.legRest.forEach((q, n) => { const b = this.bones.get(n); if (b) b.quaternion.slerp(q, legK); });
-      const p = this.bones.get('pelvis');
-      // standing: the hips a little lower than the bind pose, so the legs reach the floor with the feet flat
-      if (p && !this.lying) p.position.lerp(_u1.copy(this.pelvisRest).setZ(this.pelvisRest.z - Human.HIP_DROP * this.footK), cw);
+    // straight, relaxed legs while lying
+    if (this.lying) {
+      if (!this.legRest.size) this.src.bodies[this.look.body].traverse((o) => { if (/^(thigh|calf|foot|ball)_[lr]$/.test(o.name)) this.legRest.set(o.name, o.quaternion.clone()); });
+      this.legRest.forEach((q, n) => { const b = this.bones.get(n); if (b) b.quaternion.copy(q); });
     }
+    this.stepBody(dt);
     this.stepFeet(dt);
     if (this.relax > 0) {
       if (!this.rest.size) this.src.bodies[this.look.body].traverse((o) => { if (/^(index|middle|ring|pinky|thumb)_0[123]_[lr]$/.test(o.name)) this.rest.set(o.name, o.quaternion.clone()); });
-      this.rest.forEach((q, n) => { const b = this.bones.get(n); if (b) b.quaternion.slerp(q, this.relax * 0.8); });
+      this.src.moves[this.look.body].hand.forEach((q, n) => { const b = this.bones.get(n); if (b) b.quaternion.slerp(q, this.relax); });
     }
     if (this.grip > 0 && this.hand) {
       for (const c of this.hand.curl) { const b = this.bones.get(c.bone); if (b) b.quaternion.multiply(this.tmp.q.setFromAxisAngle(c.axis, c.angle * this.grip)); }
@@ -1056,57 +1020,17 @@ export class Human {
     }
     // keep the head size after the clip has written its pose
     const h = this.bones.get('Head');
-    if (h && this.look.head !== 1) h.scale.setScalar(this.look.head);
+    if (h) h.scale.setScalar(HEAD);
     this.stepGaze(dt);
+    this.stepEyes(dt);
+    this.express(dt);
     if (this.carry > 0.001 || this.reach > 0.001) this.reachToMouth();
     this.armTo('l');
     this.armTo('r');
+    this.root.updateMatrixWorld(true);
+    this.face.swing(dt, this.wind);
+    for (const n of this.nets) n.step(dt, this.wind);
   }
-}
-
-// A calm standing idle: the talking idle's gentle sway with the arms hanging, taken from the walk where they pass the hips.
-export function calmIdle(clips: THREE.AnimationClip[]) {
-  const base = clips.find((c) => c.name === 'Idle_Talking_Loop');
-  const walk = clips.find((c) => c.name === 'Walk_Formal_Loop') || clips.find((c) => c.name === 'Walk_Loop');
-  const land = clips.find((c) => c.name === 'Jump_Land');
-  if (!base || !walk || !land) return null;
-  const arm = /^(clavicle|upperarm|lowerarm|hand|index|middle|ring|pinky|thumb)/;
-  const leg = /^(root|pelvis|thigh|calf|foot|ball)/;
-  const hold = (src: THREE.AnimationClip, at: number, test: RegExp) => {
-    const out: THREE.KeyframeTrack[] = [];
-    for (const t of src.tracks) {
-      const bone = t.name.split('.')[0];
-      if (!test.test(bone)) continue;
-      const v = Array.from((t as unknown as { createInterpolant: () => THREE.Interpolant }).createInterpolant().evaluate(at) as Float32Array);
-      const T = t.name.endsWith('.quaternion') ? THREE.QuaternionKeyframeTrack : THREE.VectorKeyframeTrack;
-      out.push(new T(t.name, [0, base.duration], [...v, ...v]));
-    }
-    return out;
-  };
-  const tracks = base.tracks.filter((t) => { const b = t.name.split('.')[0]; return !arm.test(b) && !leg.test(b); });
-  tracks.push(...hold(walk, walk.duration * 0.25, arm), ...hold(land, land.duration, leg));
-  return new THREE.AnimationClip('Idle_Calm', base.duration, tracks);
-}
-
-// Lying on the back: the body straight as modelled (spine, legs, head) with the calm idle's relaxed arms, so on
-// a mattress the back, hips and calves all rest flat instead of keeping a standing posture's curve.
-export function lieBack(clips: THREE.AnimationClip[], body: THREE.Object3D) {
-  const calm = clips.find((c) => c.name === 'Idle_Calm');
-  if (!calm) return null;
-  const arm = /^(clavicle|upperarm|lowerarm|hand|index|middle|ring|pinky|thumb)/;
-  const D = 4;
-  const tracks: THREE.KeyframeTrack[] = [];
-  body.traverse((o) => {
-    if (!(o as THREE.Bone).isBone || arm.test(o.name)) return;
-    const q = o.quaternion;
-    tracks.push(new THREE.QuaternionKeyframeTrack(o.name + '.quaternion', [0, D], [q.x, q.y, q.z, q.w, q.x, q.y, q.z, q.w]));
-    if (o.name === 'pelvis' || o.name === 'root') {
-      const p = o.position;
-      tracks.push(new THREE.VectorKeyframeTrack(o.name + '.position', [0, D], [p.x, p.y, p.z, p.x, p.y, p.z]));
-    }
-  });
-  for (const t of calm.tracks) if (arm.test(t.name.split('.')[0])) tracks.push(t.clone());
-  return new THREE.AnimationClip('Lie_Back', D, tracks);
 }
 
 // Remove root motion so the avatar walks in place and the game moves it.
@@ -1123,7 +1047,7 @@ export function inPlace(clip: THREE.AnimationClip) {
   return c;
 }
 
-// Load the packed people file: bodies, hairstyles and clips. Node names carry a prefix per source so
+// Load the packed people file: bodies and clips. Node names carry a prefix per source so
 // they stay unique inside one file; strip it once loaded so clips bind by plain bone names.
 export async function loadPeople(url: string): Promise<Sources> {
   const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
@@ -1131,20 +1055,23 @@ export async function loadPeople(url: string): Promise<Sources> {
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.loadAsync(url);
-  const strip = (n: string) => n.replace(/^(F|A|H\d+)__/, '');
+  const strip = (n: string) => n.replace(/^(F|A)__/, '');
   gltf.scene.traverse((o) => { o.name = strip(o.name); });
   const hold = (n: string) => gltf.scene.children.find((c) => c.name === n)!;
-  const hair: Record<string, THREE.Object3D> = {};
-  for (const c of gltf.scene.children) if (c.name.startsWith('hair_')) hair[c.name.slice(5)] = c;
   const clips = gltf.animations.map((a) => {
     const c = a.clone();
     c.tracks.forEach((t) => { const [node, ...rest] = t.name.split('.'); t.name = [strip(node), ...rest].join('.'); });
     return c;
   });
-  const calm = calmIdle(clips);
-  if (calm) clips.push(calm);
-  const lie = lieBack(clips, hold('body_m'));
-  if (lie) clips.push(lie);
+  const moves = (b: Body) => {
+    let m: THREE.SkinnedMesh | null = null;
+    hold('body_' + b).traverse((o) => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) m = o as THREE.SkinnedMesh; });
+    const rig = new Rig(m!), rel: Record<string, THREE.Quaternion> = {};
+    restHand(rel);
+    const { q } = rig.local(rel, new THREE.Vector3()), hand = new Map([...q].filter(([n]) => /^(index|middle|ring|pinky|thumb)_0[123]_[lr]$/.test(n)));
+    return { clips: [idleClip(rig), walkClip(rig, soleProbe(rig)), walkClip(rig, soleProbe(rig), 'Walk_Short', 0.52), lieClip(rig), sitBackClip(rig), benchClip(rig), shakeClip(rig), reachClip(rig)], hand };
+  };
   const q = url.includes('?') ? url.slice(url.indexOf('?')) : '';
-  return { bodies: { m: hold('body_m'), f: hold('body_f') }, hair, clips, clothes: new Wardrobe(url.slice(0, url.lastIndexOf('/') + 1) + 'w/', q) };
+  const base = url.slice(0, url.lastIndexOf('/') + 1) + 'w/';
+  return { bodies: { m: hold('body_m'), f: hold('body_f') }, clips: clips.filter((c) => c.name !== 'Walk_Loop'), moves: { m: moves('m'), f: moves('f') }, clothes: new Wardrobe(base, q), looks: new Looks(base, q) };
 }

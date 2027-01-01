@@ -75,7 +75,7 @@ export class AvatarStage {
   private frame() {
     const head = this.close;
     const bust = !head && this.view === 'bust';
-    const ty = head ? 1.62 : bust ? 1.42 : 1.0, dist = head ? 1.6 : bust ? 3.5 : 5.0;
+    const ty = head ? 1.62 : bust ? 1.46 : 1.0, dist = head ? 1.6 : bust ? 2.5 : 5.0;
     this.camera.position.set(0, ty + (head ? 0.05 : 0.35), dist);
     this.camera.lookAt(0, ty, 0);
   }
@@ -102,8 +102,8 @@ export class AvatarStage {
     this.renderer.setPixelRatio(1);
     this.resize(size, Math.round(size * 1.2));
     this.human.update(0);
-    this.camera.position.set(0, 1.5, 2.6);
-    this.camera.lookAt(0, 1.35, 0);
+    this.camera.position.set(0, 1.60, 1.95);
+    this.camera.lookAt(0, 1.49, 0);
     this.renderer.render(this.scene, this.camera);
     const url = this.canvas.toDataURL('image/webp', 0.85);
     this.close = keep.close;

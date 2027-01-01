@@ -4,14 +4,15 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { Drape } from './drapes';
 
 type Fabric = { normal: string; tile: number; bump: number; map?: string; mapTile?: number; rough: number; sheen: number; stitch: [number, number, number]; thread?: string };
 // tile: how many metres one repeat of the weave covers; stitch: hem rows (m from the edge) and how dark the thread is
 const FABRIC: Record<string, Fabric> = {
-  polo: { normal: 'pique_n', tile: 0.040, bump: 0.75, rough: 0.92, sheen: 0.5, stitch: [0.020, 0, 0.30] },
-  tee: { normal: 'jersey_n', tile: 0.040, bump: 0.38, rough: 0.95, sheen: 0.5, stitch: [0.019, 0.023, 0.28] },
-  longsleeve: { normal: 'jersey_n', tile: 0.040, bump: 0.38, rough: 0.95, sheen: 0.5, stitch: [0.019, 0.023, 0.28] },
-  tank: { normal: 'jersey_n', tile: 0.046, bump: 0.45, rough: 0.95, sheen: 0.4, stitch: [0.019, 0.023, 0.28] },
+  polo: { normal: 'pique_n', tile: 0.040, bump: 0.75, rough: 0.92, sheen: 0.24, stitch: [0.020, 0, 0.30] },
+  tee: { normal: 'jersey_n', tile: 0.040, bump: 0.38, rough: 0.95, sheen: 0.24, stitch: [0.019, 0.023, 0.28] },
+  longsleeve: { normal: 'jersey_n', tile: 0.040, bump: 0.38, rough: 0.95, sheen: 0.24, stitch: [0.019, 0.023, 0.28] },
+  tank: { normal: 'jersey_n', tile: 0.046, bump: 0.45, rough: 0.95, sheen: 0.22, stitch: [0.019, 0.023, 0.28] },
   hoodie: { normal: 'fleece_n', tile: 0.16, bump: 0.5, rough: 1, sheen: 0.8, stitch: [0.004, 0.009, 0.25] },
   jeans: { normal: 'denim_n', tile: 0.055, bump: 0.7, map: 'denim', mapTile: 0.16, rough: 0.88, sheen: 0.15, stitch: [0.013, 0, 1], thread: '#a87842' },
   chinos: { normal: 'twill_n', tile: 0.05, bump: 0.5, rough: 0.9, sheen: 0.25, stitch: [0.030, 0, 0.22] },
@@ -99,7 +100,7 @@ export class Wardrobe {
     }
     const o = new THREE.BufferGeometry();
     for (const [n, a] of Object.entries(g.attributes)) o.setAttribute(n, n === 'position' ? new THREE.BufferAttribute(A, 3) : (a as THREE.BufferAttribute));
-    o.setIndex(g.index);
+    o.setIndex(g.index); o.userData.own = true;
     return o;
   }
 
@@ -111,10 +112,12 @@ export class Wardrobe {
     if (map) map.repeat.set(1 / F.mapTile!, 1 / F.mapTile!);
     const c = new THREE.Color(color), dark = c.r * 0.3 + c.g * 0.6 + c.b * 0.1 < 0.04;
     const m = new THREE.MeshPhysicalMaterial({ color: c, map, normalMap: nm, normalScale: new THREE.Vector2(F.bump, F.bump), roughness: F.rough, sheen: F.sheen, sheenRoughness: 0.75, sheenColor: c.clone().lerp(new THREE.Color('#ffffff'), 0.55), side: THREE.DoubleSide });
+    m.defines!.FORM = '';
+    const s = new THREE.SkinnedMesh(shape, m), net = new Drape(s, body.geometry.attributes.position);
     const uS = { value: new THREE.Vector4(F.stitch[0], F.stitch[1] || -1, F.stitch[2], dark ? 1 : 0) }, uT = { value: new THREE.Color(F.thread || '#000000') }, jean = kind === 'jeans';
     m.onBeforeCompile = (sh) => {
-      sh.uniforms.uS = uS; sh.uniforms.uT = uT;
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aE; varying vec4 vE; varying vec2 vFab;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvE = aE; vFab = uv;');
+      sh.uniforms.uS = uS; sh.uniforms.uT = uT; Object.assign(sh.uniforms, net.uniforms);
+      sh.vertexShader = Drape.patch(sh.vertexShader).replace('#include <common>', '#include <common>\nattribute vec4 aE; varying vec4 vE; varying vec2 vFab;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvE = aE; vFab = uv;');
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', `#include <common>
           uniform vec4 uS; uniform vec3 uT; varying vec4 vE; varying vec2 vFab; float gBtn = 0.0;
@@ -138,8 +141,8 @@ export class Wardrobe {
           }`)
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.28, gBtn);');
     };
-    m.customProgramCacheKey = () => 'cloth' + (jean ? 'j' : '') + (map ? 'm' : '');
-    const s = new THREE.SkinnedMesh(shape, m);
+    m.customProgramCacheKey = () => 'cloth2' + (jean ? 'j' : '') + (map ? 'm' : '');
+    s.userData.drape = net;
     s.bind(body.skeleton, body.bindMatrix);
     s.castShadow = s.receiveShadow = true;
     s.frustumCulled = false;
@@ -160,11 +163,31 @@ export class Wardrobe {
       for (let t = 0; t < I.count; t += 3) for (let k = 0; k < 3; k++) { const a = I.getX(t + k), b = I.getX(t + ((k + 1) % 3)), c = I.getX(t + ((k + 2) % 3)); all[a] += 2; under[a] += on[b] + on[c]; }
       for (let i = 0; i < n; i++) if (!on[i] && all[i] && under[i] >= all[i] * 0.66 && !face(i)) on[i] = 1;
     }
+    // whatever skin is left uncovered must belong to a hand, an arm, a leg or the neck; a stray patch in the middle of the cloth goes
+    const pos = src.attributes.position, nor = src.attributes.normal, same = new Map<string, number>(), w = new Int32Array(n), v = new THREE.Vector3(), root = new Int32Array(n).map((_, i) => i);
+    for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i); const k = `${Math.round(v.x * 2e4)},${Math.round(v.y * 2e4)},${Math.round(v.z * 2e4)}`; let j = same.get(k); if (j === undefined) same.set(k, (j = i)); w[i] = j; }
+    const nb = body.skeleton.bones.findIndex((b) => b.name === 'neck_01'), up0 = new THREE.Vector3().setFromMatrixPosition(body.skeleton.boneInverses[nb].clone().invert());
+    const find = (i: number) => { while (root[i] !== i) { root[i] = root[root[i]]; i = root[i]; } return i; }, bare = new Uint8Array(n), keep = new Set<number>(), ends = body.skeleton.bones.map((b) => /^(Head|neck|hand|index|middle|ring|pinky|thumb|lowerarm|foot|ball|calf)/.test(b.name));
+    for (let i = 0; i < n; i++) if (!on[i]) bare[w[i]] = 1;
+    for (let t = 0; t < I.count; t += 3) for (let k = 0; k < 3; k++) { const a = w[I.getX(t + k)], b = w[I.getX(t + ((k + 1) % 3))]; if (bare[a] && bare[b]) root[find(a)] = find(b); }
+    for (let i = 0; i < n; i++) if (bare[w[i]]) { let q = 0; for (let k = 0; k < 4; k++) if (ends[si.getComponent(i, k)]) q += sw.getComponent(i, k); if (q > 0.5 || (pos.getY(i) > up0.y - 0.15 && Math.abs(pos.getX(i)) < 0.11)) keep.add(find(w[i])); }
+    for (let i = 0; i < n; i++) if (!on[i] && !keep.has(find(w[i]))) on[i] = 1;
     const hid = (i: number) => on[i];
     for (let t = 0; t < I.count; t += 3) { const a = I.getX(t), b = I.getX(t + 1), c = I.getX(t + 2); if (!(hid(a) && hid(b) && hid(c))) out.push(a, b, c); }
+    // round every edge of the clothes the skin that goes in under them draws back a little, so it cannot show through a cuff
+    const P = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) v.fromBufferAttribute(pos, i).toArray(P, i * 3);
+    let ring = new Uint8Array(n); const draw = new Float32Array(n);
+    for (let i = 0; i < n; i++) if (on[i]) { ring[w[i]] = 1; draw[w[i]] = 0.005; }
+    for (const d of [0.0046, 0.0030, 0.0012]) {
+      const next = ring.slice();
+      for (let t = 0; t < I.count; t += 3) { const q = [w[I.getX(t)], w[I.getX(t + 1)], w[I.getX(t + 2)]]; if (ring[q[0]] || ring[q[1]] || ring[q[2]]) for (const x of q) if (!next[x]) { next[x] = 1; draw[x] = d; } }
+      ring = next;
+    }
+    for (let i = 0; i < n; i++) { const d = draw[w[i]]; if (d > 0 && !face(i)) { P[i * 3] -= nor.getX(i) * d; P[i * 3 + 1] -= nor.getY(i) * d; P[i * 3 + 2] -= nor.getZ(i) * d; } }
     const g = new THREE.BufferGeometry();
-    for (const [n, a] of Object.entries(src.attributes)) g.setAttribute(n, a as THREE.BufferAttribute);
-    g.setIndex(out); g.userData = src.userData; g.morphAttributes = src.morphAttributes;
+    for (const [n, a] of Object.entries(src.attributes)) g.setAttribute(n, n === 'position' ? new THREE.BufferAttribute(P, 3) : (a as THREE.BufferAttribute));
+    g.setIndex(out); g.userData = { own: true };
     body.geometry = g;
   }
 }

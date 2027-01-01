@@ -42,7 +42,7 @@ type Card = { x: number; z: number; y: number; w: number; h: number; cell: numbe
 const VERT = /* glsl */ `
 attribute vec4 aP; attribute vec4 aS; attribute vec4 aC;
 uniform float uTime; uniform vec3 uGu, uGv; uniform vec4 uGr; uniform vec3 uFar;
-uniform sampler2D uLm; uniform float uMax; uniform vec3 uDay;
+uniform sampler2D uLm; uniform float uMax; uniform vec3 uDay; uniform vec4 uMan, uStir;
 varying vec2 vUv; varying vec3 vC; varying float vH; varying vec3 vW;
 #include <fog_pars_vertex>
 void main() {
@@ -53,6 +53,9 @@ void main() {
   float gust = sin(uTime * 1.3 + aP.x * 0.55 + aP.z * 0.35) * 0.6 + sin(uTime * 2.7 + aP.w * 6.28) * 0.4; float top = aP.y + position.y * aS.y;
   vec3 p = foot + right * position.x * aS.x + (aP.y > 0.01 ? vec3(0.0, aP.y, 0.0) + up * position.y * aS.y : vec3(0.0, position.y * aS.y, 0.0));
   p.x += (0.35 + gust) * aS.w * top * top * 3.0; p.z += gust * 0.4 * aS.w * top * top * 3.0;
+  // they part round his legs, and nod after him
+  vec2 away = foot.xz - uMan.xz; float dm = length(away) + 1e-3, by = uMan.w > 0.0 ? 1.0 - smoothstep(0.10, 0.62, dm) : 0.0, hi = min(1.0, top * 1.6);
+  p.xz += away / dm * by * 0.26 * hi; p.y -= by * 0.10 * hi * hi; vec2 st = foot.xz - uStir.xy; p.xz += uStir.zw * 1.5 * exp(-dot(st, st) * 1.5) * hi;
   vec4 mvPosition = viewMatrix * vec4(p, 1.0); gl_Position = projectionMatrix * mvPosition;
   float cx = mod(aS.z, 4.0), cy = floor(aS.z / 4.0); vUv = vec2((cx + position.x + 0.5) * 0.25, (cy + 1.0 - position.y) * 0.5);
   // the light that falls on the ground where it stands (read once per plant)
@@ -81,7 +84,7 @@ function cards(list: Card[], B: BakedPlace, r: () => number) {
   g.instanceCount = n;
   const k = B.info.groundLM ?? [0, 0, 0, 0, 0, 0];
   const m = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, fog: true, side: THREE.DoubleSide, uniforms: {
-    ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), map: { value: B.tex.flora }, uTime: LIGHT.uTime, uGu: { value: new THREE.Vector3(k[0], k[1], k[2]) }, uGv: { value: new THREE.Vector3(k[3], k[4], k[5]) },
+    ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), map: { value: B.tex.flora }, uTime: LIGHT.uTime, uMan: LIGHT.uMan, uStir: LIGHT.uStir, uGu: { value: new THREE.Vector3(k[0], k[1], k[2]) }, uGv: { value: new THREE.Vector3(k[3], k[4], k[5]) },
     uGr: { value: new THREE.Vector4(-1.1, 27.1, -1.1, 13.1) }, uFar: { value: new THREE.Color(1.55, 1.12, 0.80) }, uLm: { value: B.lm.garden.day }, uMax: { value: B.info.dayMax }, uDay: LIGHT.uDay, uSun: { value: GARDEN_SUN } } });
   m.alphaToCoverage = true;
   // the coverage softens the edges; the picture itself stays opaque (or the page would shine through the petals' rims)

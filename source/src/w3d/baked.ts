@@ -35,7 +35,22 @@ export const LIGHT = {
   uBoxA: { value: new THREE.Vector3(0, 0, -0.1) }, // the room's box, to place reflections
   uBoxB: { value: new THREE.Vector3(11.5, 3.2, 7.5) },
   uEnvC: { value: new THREE.Vector3(5.7, 1.4, 3.0) },
+  // whoever is in the room: a few balls where his body is (he shades what he comes close to), what gives way under
+  // his weight, and how he stirs the leaves he passes
+  uBody: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, -9, 0, 0)) },
+  uMan: { value: new THREE.Vector4(0, 0, 0, 0) }, // x, height of the middle, z, how far away it still matters (0 = nobody)
+  uPress: { value: Array.from({ length: 4 }, () => new THREE.Vector4(0, -9, 0, 0.2)) }, // where, and how wide
+  uPressD: { value: Array.from({ length: 4 }, () => new THREE.Vector3()) }, // which way and how deep
+  uStir: { value: new THREE.Vector4(0, 0, 0, 0) }, // x, z and the swing he leaves behind him
 };
+const TOUCH_GLSL = /* glsl */ `
+uniform vec4 uBody[8]; uniform vec4 uMan;
+float bodyShade(vec3 P, vec3 N) {
+  vec3 m = P - uMan.xyz; if (dot(m, m) > uMan.w * uMan.w) return 1.0;
+  float o = 1.0;
+  for (int i = 0; i < 8; i++) { vec3 q = uBody[i].xyz - P; float d2 = max(dot(q, q), uBody[i].w * uBody[i].w); o *= 1.0 - clamp(dot(N, q) * inversesqrt(d2) + 0.15, 0.0, 1.0) * uBody[i].w * uBody[i].w / d2 * 0.80; }
+  return o;
+}`;
 
 const ENV_GLSL = /* glsl */ `
 uniform sampler2D uEnvD, uEnvN; uniform vec2 uEnvMix; uniform vec3 uBoxA, uBoxB, uEnvC; uniform float uEnvTwo;
@@ -59,13 +74,28 @@ const VERT = /* glsl */ `
 #include <fog_pars_vertex>
 attribute vec4 _col, _ld, _ln; attribute vec2 uv1;
 varying vec4 vCol; varying vec3 vLd, vLn, vN, vW; varying float vV; varying vec2 vUv0, vUv1;
+#ifdef SHEEN
+uniform vec4 uPress[4]; uniform vec3 uPressD[4];
+#endif
+#ifdef LEAF
+uniform vec4 uStir; uniform float uTime, uWind;
+#endif
 void main() {
   vCol = _col; vLd = _ld.rgb; vLn = _ln.rgb; vV = _ld.a; vUv0 = uv; vUv1 = uv1;
   #include <beginnormal_vertex>
   #include <defaultnormal_vertex>
   #include <begin_vertex>
   vec4 worldPosition = modelMatrix * vec4(transformed, 1.0);
-  vW = worldPosition.xyz; vN = normalize(mat3(modelMatrix) * objectNormal);
+  vN = normalize(mat3(modelMatrix) * objectNormal);
+  #ifdef SHEEN
+  // cushions give way under him and swell a little round the dent
+  for (int i = 0; i < 4; i++) { vec3 q = worldPosition.xyz - uPress[i].xyz; float w = uPress[i].w, r2 = dot(q, q) / (w * w); if (r2 < 7.0) { vec3 D = uPressD[i]; float l = length(D) + 1e-5, f = exp(-r2 * 1.1) - 0.16 * exp(-(sqrt(r2) - 1.7) * (sqrt(r2) - 1.7) * 3.5); worldPosition.xyz += D * f * smoothstep(0.0, 0.6, dot(vN, -D / l)); } }
+  #endif
+  #ifdef LEAF
+  { vec2 q = worldPosition.xz - uStir.xy; float near = exp(-dot(q, q) * 2.2) * smoothstep(0.25, 0.9, worldPosition.y), ph = worldPosition.x * 9.0 + worldPosition.y * 13.0 + worldPosition.z * 7.0; worldPosition.xz += uStir.zw * near * (1.0 + 0.35 * sin(ph)); worldPosition.y -= length(uStir.zw) * near * 0.35;
+    float g = sin(uTime * 1.3 + worldPosition.x * 0.55 + worldPosition.z * 0.35) * 0.6 + sin(uTime * 3.1 + ph * 0.35) * 0.4; worldPosition.xyz += vec3(0.9, 0.35, 0.5) * g * uWind; }
+  #endif
+  vW = worldPosition.xyz;
   vec4 mvPosition = viewMatrix * worldPosition;
   gl_Position = projectionMatrix * mvPosition;
   #include <shadowmap_vertex>
@@ -87,6 +117,7 @@ uniform sampler2D uDayT, uNightT; uniform float uDayMax, uNightMax, opacity, uSh
 uniform sampler2D map;
 #endif
 ${ENV_GLSL}
+${TOUCH_GLSL}
 void main() {
   vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N;
   vec3 V = normalize(cameraPosition - vW);
@@ -99,7 +130,7 @@ void main() {
   #ifdef USE_SHADOWMAP
   Ed *= mix(1.0, getShadowMask(), uShadowK * clamp(N.y * 0.6 + N.z * 0.35 + 0.35, 0.0, 1.0));
   #endif
-  vec3 E = Ed + En;
+  vec3 E = (Ed + En) * bodyShade(vW, N);
   // the television throws its light into the room
   vec3 L = uTvPos - vW; float r2 = dot(L, L); E += uTv * max(0.0, dot(N, L) * inversesqrt(r2)) * max(0.0, L.z < 0.0 ? -L.z * inversesqrt(r2) : 0.0) / (1.6 + r2 * 0.45);
   float nv = clamp(dot(N, V), 0.0, 1.0), rough = vCol.a, f5 = pow(1.0 - nv, 5.0);
@@ -160,13 +191,14 @@ void main() {
   #include <fog_fragment>
 }`;
 
-type Opt = { cat: string; map?: THREE.Texture | null; day: THREE.Texture; night: THREE.Texture; dayMax: number; nightMax: number; shadowK?: number };
+type Opt = { cat: string; map?: THREE.Texture | null; day: THREE.Texture; night: THREE.Texture; dayMax: number; nightMax: number; shadowK?: number; wind?: number };
 /** a material for baked surfaces; clone() keeps the shared light uniforms, so a wall can fade on its own */
 export function bakedMaterial(o: Opt): THREE.ShaderMaterial {
   const defines: Record<string, string> = {};
   if (o.map) defines.TEX = '';
   if (o.cat === 'metal') defines.METAL = '';
   if (o.cat === 'sheen' || o.cat === 'fabric') defines.SHEEN = '';
+  if (o.cat === 'leaf') defines.LEAF = '';
   if (o.cat === 'shade') defines.SHADE = '';
   if (o.cat === 'glow') defines.GLOW = '';
   if (o.cat === 'window') defines.WINDOW = '';
@@ -185,7 +217,7 @@ export function bakedMaterial(o: Opt): THREE.ShaderMaterial {
   let op = 1;
   Object.assign(m.uniforms, {
     uDayT: { value: o.day }, uNightT: { value: o.night }, uDayMax: { value: o.dayMax }, uNightMax: { value: o.nightMax }, uShadowK: { value: o.shadowK ?? 0.5 },
-    uDay: L.uDay, uNight: L.uNight, uTv: L.uTv, uTvPos: L.uTvPos, uShade: L.uShade, uCar: L.uCar, uEnvD: L.uEnvD, uEnvN: L.uEnvN, uEnvMix: L.uEnvMix, uEnvTwo: L.uEnvTwo, uBoxA: L.uBoxA, uBoxB: L.uBoxB, uEnvC: L.uEnvC,
+    uDay: L.uDay, uNight: L.uNight, uTv: L.uTv, uTvPos: L.uTvPos, uShade: L.uShade, uCar: L.uCar, uEnvD: L.uEnvD, uEnvN: L.uEnvN, uEnvMix: L.uEnvMix, uEnvTwo: L.uEnvTwo, uBoxA: L.uBoxA, uBoxB: L.uBoxB, uEnvC: L.uEnvC, uBody: L.uBody, uMan: L.uMan, uPress: L.uPress, uPressD: L.uPressD, uStir: L.uStir, uTime: L.uTime, uWind: { value: o.wind ?? 0 },
     opacity: { value: 1 }, map: { value: o.map ?? null },
   });
   Object.defineProperty(m, 'opacity', { get: () => op, set: (v: number) => { op = v; if (m.uniforms?.opacity) m.uniforms.opacity.value = v; } });
@@ -214,23 +246,34 @@ export function lit(mat: THREE.Material) {
   mat.onBeforeCompile = (sh, r) => {
     prev?.call(mat, sh, r);
     const L = LIGHT;
-    Object.assign(sh.uniforms, { uProbe: L.uProbe, uPA: L.uPA, uPN: L.uPN, uPY: L.uPY, uProbeOn: L.uProbeOn, uEnvD: L.uEnvD, uEnvN: L.uEnvN, uEnvMix: L.uEnvMix, uEnvTwo: L.uEnvTwo, uBoxA: L.uBoxA, uBoxB: L.uBoxB, uEnvC: L.uEnvC, uTv: L.uTv, uTvPos: L.uTvPos });
+    Object.assign(sh.uniforms, { uProbe: L.uProbe, uPA: L.uPA, uPN: L.uPN, uPY: L.uPY, uProbeOn: L.uProbeOn, uEnvD: L.uEnvD, uEnvN: L.uEnvN, uEnvMix: L.uEnvMix, uEnvTwo: L.uEnvTwo, uBoxA: L.uBoxA, uBoxB: L.uBoxB, uEnvC: L.uEnvC, uTv: L.uTv, uTvPos: L.uTvPos, uBody: L.uBody, uMan: L.uMan });
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vPw;').replace('#include <project_vertex>', '#include <project_vertex>\nvec4 pwT = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\npwT = instanceMatrix * pwT;\n#endif\nvPw = (modelMatrix * pwT).xyz;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uTv, uTvPos;\n' + PROBE_GLSL).replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n#define LIT_ROOM\nuniform vec3 uTv, uTvPos;\n' + PROBE_GLSL + '\n#ifdef BY_HIM\n' + TOUCH_GLSL + '\n#endif\n').replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>
       if (uProbeOn > 0.5) {
         vec3 nW = inverseTransformDirection(geometryNormal, viewMatrix);
+        #ifdef FORM
+        irradiance = probeLight(vPw, normalize(nW) * 1.45) * 0.84 * PI; // (the probes hold only the broad sweep of the light: a face needs its turn from light to shade)
+        #else
         irradiance = probeLight(vPw, nW) * PI;
+        #endif
         vec3 tl = uTvPos - vPw; float t2 = dot(tl, tl); irradiance += uTv * PI * max(0.0, dot(nW, tl) * inversesqrt(t2)) / (1.2 + t2 * 0.40);
+        #ifdef BY_HIM
+        irradiance *= bodyShade(vPw, nW);
+        #endif
         #if defined( RE_IndirectSpecular )
         vec3 rW = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix);
+        #ifdef FORM
+        radiance += min(roomReflect(vPw, rW, material.roughness) * clamp(dot(irradiance, vec3(0.25)), 0.05, 1.0) * 0.55, vec3(0.6));
+        #else
         radiance += roomReflect(vPw, rW, material.roughness) * clamp(dot(irradiance, vec3(0.25)), 0.1, 1.0);
+        #endif
         #ifdef USE_CLEARCOAT
         clearcoatRadiance += roomReflect(vPw, inverseTransformDirection(reflect(-geometryViewDir, geometryClearcoatNormal), viewMatrix), 0.05) * clamp(dot(irradiance, vec3(0.3)), 0.15, 1.0);
         #endif
         #endif
       }`);
   };
-  mat.customProgramCacheKey = () => (key ? key() : '') + '|lit' + (prev ? prev.toString().length : 0);
+  mat.customProgramCacheKey = () => (key ? key() : '') + '|lit2' + (prev ? prev.toString().length : 0);
   mat.needsUpdate = true;
   return mat;
 }
@@ -337,7 +380,7 @@ export async function loadBaked(base: string, name: string, parts: string[], q =
       continue;
     }
     const part = lm[group] ? group : (m.geometry.boundingBox ?? (m.geometry.computeBoundingBox(), m.geometry.boundingBox!)).clone().applyMatrix4(m.matrixWorld).min.x > 11.55 && lm.garage && group !== 'wallM' ? 'garage' : parts[0];
-    mesh.material = bakedMaterial({ cat, map: tex[cat] ?? null, day: lm[part].day, night: lm[part].night, dayMax: info.dayMax, nightMax: info.nightMax, shadowK });
+    mesh.material = bakedMaterial({ cat, map: tex[cat] ?? null, day: lm[part].day, night: lm[part].night, dayMax: info.dayMax, nightMax: info.nightMax, shadowK, wind: name === 'garden' ? 0.006 : 0 });
     if (cat === 'glass') mesh.visible = false;
     mesh.receiveShadow = true;
     mesh.castShadow = false;
@@ -388,7 +431,8 @@ export function dynMaterial(cat: string, map: THREE.Texture | null) {
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 _col; varying vec4 vC;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvC = _col;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vC;').replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb *= vC.rgb * vC.rgb;').replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vC.a;');
   };
-  m.customProgramCacheKey = () => 'dyn' + cat;
+  m.customProgramCacheKey = () => 'dyn2' + cat;
+  m.defines = { ...m.defines, BY_HIM: '' };
   lit(m);
   dynMats.set(cat, m);
   return m;

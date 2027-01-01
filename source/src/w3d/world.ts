@@ -44,13 +44,17 @@ function morePlace(homeUrl: string, id: PlaceId) {
   const q = homeUrl.includes('?') ? homeUrl.slice(homeUrl.indexOf('?')) : '', base = homeUrl.slice(0, homeUrl.lastIndexOf('/') + 1);
   return (cache.more[id] ||= loadPlace(base, id, q, id === 'garden' ? ['pano', 'flora'] : id === 'work' ? ['view_day'] : [], id === 'garden' ? 0.8 : 0.5).catch((e) => { delete cache.more[id]; throw new Error(id + ': ' + (e?.message || e)); }));
 }
-export function preload(homeUrl: string, peopleUrl: string) {
+export function preload(homeUrl: string, peopleUrl: string, look?: HumanLook) {
   cache.home ||= loadHome(homeUrl).catch((e) => { cache.home = undefined; throw new Error('home: ' + (e?.message || e)); });
   cache.people ||= loadPeople(peopleUrl).catch((e) => { cache.people = undefined; throw new Error('people: ' + (e?.message || e)); });
-  return Promise.all([cache.people, cache.home]);
+  // his clothes and hair come along, so he is dressed the moment he appears
+  const ready = look ? cache.people.then(async (p) => { await Promise.all([p.clothes.load(look.body, [look.bottom, look.top]), p.looks.load(look)]); return p; }) : cache.people;
+  return Promise.all([ready, cache.home]);
 }
 // drawn at the screen's own sharpness (the baked world leaves room for it); setLow() steps down if a phone struggles
 const FULL_DPR = () => Math.min(2, window.devicePixelRatio || 1);
+
+const STANDS = new Set(['Idle_Calm', 'Reach', 'Stand_Work', 'Shake']); // moves made standing on both feet
 
 // ---------- navigation on a 20 cm grid ----------
 const CELL = 0.2;
@@ -59,10 +63,12 @@ class Nav {
   cols: number;
   rows: number;
   block: Uint8Array;
+  private solid: Rect[];
   constructor(W: number, Dp: number, blocks: Rect[], walls: Rect[] = [], mask?: (x: number, z: number) => boolean) {
     this.cols = Math.ceil((W + 0.2) / CELL);
     this.rows = Math.ceil(Dp / CELL);
     this.block = new Uint8Array(this.cols * this.rows);
+    this.solid = [...blocks, ...walls];
     const pad = 0.22;
     const mark = (x0: number, x1: number, z0: number, z1: number) => {
       for (let r = 0; r < this.rows; r++) for (let c = 0; c < this.cols; c++) {
@@ -82,14 +88,29 @@ class Nav {
   }
   cell(x: number, z: number) { return [Math.max(0, Math.min(this.cols - 1, Math.floor(x / CELL))), Math.max(0, Math.min(this.rows - 1, Math.floor(z / CELL)))] as const; }
   free(c: number, r: number) { return c >= 0 && r >= 0 && c < this.cols && r < this.rows && !this.block[r * this.cols + c]; }
-  nearestFree(x: number, z: number) {
+  // the open cell closest to a point; of two as close, the one on his side of it
+  nearestFree(x: number, z: number, fx = x, fz = z) {
     const [c0, r0] = this.cell(x, z);
     if (this.free(c0, r0)) return [c0, r0] as const;
-    for (let rad = 1; rad < 12; rad++) for (let dr = -rad; dr <= rad; dr++) for (let dc = -rad; dc <= rad; dc++) {
-      if (Math.max(Math.abs(dr), Math.abs(dc)) !== rad) continue;
-      if (this.free(c0 + dc, r0 + dr)) return [c0 + dc, r0 + dr] as const;
+    let best = [c0, r0] as readonly [number, number], bd = Infinity;
+    for (let dr = -11; dr <= 11; dr++) for (let dc = -11; dc <= 11; dc++) {
+      if (!this.free(c0 + dc, r0 + dr)) continue;
+      const cx = (c0 + dc + 0.5) * CELL, cz = (r0 + dr + 0.5) * CELL, d = Math.hypot(cx - x, cz - z) + 0.3 * Math.hypot(cx - fx, cz - fz);
+      if (d < bd) { bd = d; best = [c0 + dc, r0 + dr]; }
     }
-    return [c0, r0] as const;
+    return best;
+  }
+  // can he go straight from a to b? Beside a seat or a counter he may pass closer to things than in the open room
+  clear(ax: number, az: number, bx: number, bz: number) {
+    const L = Math.hypot(bx - ax, bz - az), n = Math.ceil(L / 0.05);
+    for (let i = 0; i <= n; i++) {
+      const t = i / Math.max(1, n), x = ax + (bx - ax) * t, z = az + (bz - az) * t, near = Math.min(t, 1 - t) * L;
+      if (this.free(...this.cell(x, z))) continue;
+      if (near > 0.8) return false;
+      const pad = near < 0.35 ? 0.03 : 0.15;
+      if (this.solid.some((q) => x > q.x0 - pad && x < q.x1 + pad && z > q.z0 - pad && z < q.z1 + pad)) return false;
+    }
+    return true;
   }
   line(ax: number, az: number, bx: number, bz: number) {
     const n = Math.ceil(Math.hypot(bx - ax, bz - az) / (CELL * 0.5));
@@ -101,8 +122,9 @@ class Nav {
     return true;
   }
   path(ax: number, az: number, bx: number, bz: number): THREE.Vector2[] {
-    const [sc, sr] = this.nearestFree(ax, az);
-    const [ec, er] = this.nearestFree(bx, bz);
+    if (this.clear(ax, az, bx, bz)) return [new THREE.Vector2(bx, bz)];
+    const [sc, sr] = this.nearestFree(ax, az, bx, bz);
+    const [ec, er] = this.nearestFree(bx, bz, ax, az);
     const N = this.cols * this.rows;
     const g = new Float32Array(N).fill(Infinity), came = new Int32Array(N).fill(-1);
     const open: number[] = [];
@@ -139,7 +161,7 @@ class Nav {
     let i = 0;
     while (i < cells.length) {
       let j = cells.length - 1;
-      while (j > i && !this.line(from.x, from.y, cells[j].x, cells[j].y)) j--;
+      while (j > i && !this.line(from.x, from.y, cells[j].x, cells[j].y) && !(j === cells.length - 1 && this.clear(from.x, from.y, bx, bz))) j--;
       out.push(cells[j]);
       from = cells[j];
       i = j + 1;
@@ -223,7 +245,6 @@ export class World3D {
   private puffs: Puff[] = [];
   private puffMat: THREE.SpriteMaterial;
   private zMat: THREE.SpriteMaterial;
-  private shadowBlob: THREE.Mesh;
   private headlights: THREE.SpotLight[] = [];
   private carBase = new THREE.Vector3();
   private prop: THREE.Object3D | null = null;
@@ -253,7 +274,7 @@ export class World3D {
   }
   private startSmoke() {
     this.leaveActivity(); this.path = []; this.goal = null; this.activity = 'smoke';
-    this.avatar.play('Idle_Talking_Loop', 0.3); this.setProp('cig');
+    this.avatar.play('Idle_Calm', 0.3); this.setProp('cig'); this.drinkT = -1.2;
     this.after(24, () => { if (this.activity === 'smoke') this.stand(); });
   }
   dance() { if (this.seated()) { this.after(this.stand(), () => this.dance()); return; } this.leaveActivity(); this.path = []; this.goal = null; this.activity = 'dance'; this.avatar.play('Dance_Loop', 0.3); this.after(12, () => { if (this.activity === 'dance') this.stand(); }); }
@@ -528,9 +549,6 @@ export class World3D {
     this.avatar.root.position.set(4.3, 0, 3.4);
     litAll(this.avatar.root);
     this.scene.add(this.avatar.root);
-    this.shadowBlob = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), new THREE.MeshBasicMaterial({ map: blob(), transparent: true, depthWrite: false, opacity: 0.6 }));
-    this.shadowBlob.rotation.x = -Math.PI / 2;
-    this.scene.add(this.shadowBlob);
     this.avatar.play('Idle_Calm', 0);
 
     const pc = document.createElement('canvas');
@@ -563,8 +581,7 @@ export class World3D {
   private ran = 0;
 
   static async create(canvas: HTMLCanvasElement, look: HumanLook, urls: { home: string; people: string }, opts: { dark?: boolean; low?: boolean; safe?: boolean; lite?: boolean } = {}) {
-    const [people, home] = await preload(urls.home, urls.people);
-    await people.clothes.load(look.body, [look.bottom, look.top]);
+    const [people, home] = await preload(urls.home, urls.people, look);
     try {
       const w = new World3D(canvas, people, home, look, opts);
       w.homeUrl = urls.home;
@@ -705,7 +722,7 @@ export class World3D {
   private turn: { y0: number; y1: number; t: number; dur: number; then: (() => void) | null } | null = null;
   private startTurn(yaw1: number, then: (() => void) | null = null) {
     const r = this.avatar.root, d = Math.atan2(Math.sin(yaw1 - r.rotation.y), Math.cos(yaw1 - r.rotation.y));
-    const dur = THREE.MathUtils.clamp(0.36 + 0.17 * Math.abs(d), 0.5, 0.9);
+    const dur = THREE.MathUtils.clamp(0.62 + 0.30 * Math.abs(d), 0.75, 1.35);
     this.turn = { y0: r.rotation.y, y1: r.rotation.y + d, t: 0, dur, then };
     this.walkV = 0;
     if (this.avatar.current?.getClip().name !== 'Idle_Calm') this.avatar.play('Idle_Calm', 0.3);
@@ -770,13 +787,7 @@ export class World3D {
     const k = Math.min(1, (this.walkV * dt) / dist);
     r.position.x += dx * k;
     r.position.z += dz * k;
-    // the walk clip plays exactly as fast as he moves, so the planted foot does not skate
-    let wa = av.actions.get('Walk_Loop');
-    if (av.current !== wa) {
-      wa = av.play('Walk_Loop', 0.3);
-      if (wa) wa.time = 0.4; // start from the passing pose: one foot under him, the other about to swing
-    }
-    if (wa) wa.timeScale = Math.max(0.15, this.walkV / av.walkSpeed);
+    av.walkAt(this.walkV); // as fast as he moves, so the planted foot does not skate
   }
 
   doAt(spotName: string, act: Activity) {
@@ -800,13 +811,16 @@ export class World3D {
     const side = (r.x - s.x) * sx + (r.z - s.z) * sz >= 0 ? 1 : -1;
     return new THREE.Vector2(s.x + sx * side * 0.55 - Math.sin(f) * (s.pull || 0) * 0.5, s.z + sz * side * 0.55 - Math.cos(f) * (s.pull || 0) * 0.5);
   }
+  // how far ahead of a seat's mark he sits down, so that his back meets the backrest
+  private seatAhead(s: Spot) { return s === this.house.spots.couch ? 0.30 : s === this.places.garden?.spots.lounge ? 0.23 : 0.18; }
   private approach(s: Spot, act: Activity) {
     const f = (s.face * Math.PI) / 180;
     const dx = Math.sin(f), dz = Math.cos(f);
     if (act === 'sit' || act === 'type' || act === 'eat' || act === 'tv') {
       // a chair at a desk or table is pulled out first: stand in front of where it will be
       const o = s.seat && s.pull ? this.seatOut(s) : s;
-      return new THREE.Vector2(o.x + dx * 0.42, o.z + dz * 0.42);
+      const k = 0.24 + this.seatAhead(s);
+      return new THREE.Vector2(o.x + dx * k, o.z + dz * k);
     }
     if (act === 'sleep') { const e = this.bedEnds().sitRoot; return new THREE.Vector2(e.x + 0.37, e.z); }
     if (act === 'drive') return new THREE.Vector2(this.house.spots.carDoor.x, this.house.spots.carDoor.z);
@@ -845,7 +859,7 @@ export class World3D {
       this.activity = 'idle';
       const sp = s.seat!.position;
       this.settleTo(r.position.x, r.position.z, Math.atan2(sp.x - r.position.x, sp.z - r.position.z), 0.3);
-      this.avatar.play('Interact', 0.25, true);
+      this.avatar.play('Reach', 0.25, true);
       this.busyUntil = this.t + 0.9;
       this.after(0.35, () => this.moveSeat(s, true, 0.55));
       this.after(0.9, () => { const a = this.approach(s, g.act); this.walkTo(a.x, a.y, { spot: s, act: g.act, stage: 'front' }); });
@@ -860,14 +874,15 @@ export class World3D {
         if (pull) this.moveSeat(s, true, 0.3);
         const o = pull ? this.seatOut(s) : s;
         this.seatSpot = s;
-        this.settleTo(o.x + Math.sin(f) * 0.18, o.z + Math.cos(f) * 0.18, f, 0.55);
+        const ahead = this.seatAhead(s);
+        this.settleTo(o.x + Math.sin(f) * ahead, o.z + Math.cos(f) * ahead, f, 0.55);
         const enter = this.avatar.play('Sitting_Enter', 0.35, true);
-        const next = g.act === 'tv' ? 'Sitting_Idle_Loop' : g.act === 'sit' ? 'Sitting_Talking_Loop' : 'Sitting_Idle_Loop';
+        const back = g.act === 'tv' || g.act === 'sit', next = back ? 'Sit_Back' : 'Sitting_Idle_Loop';
         if (g.act === 'eat') this.setProp('burger');
         const dur = enter ? enter.getClip().duration : 0;
         this.after(Math.max(0.1, dur - 0.15), () => {
           if (this.activity !== g.act) return;
-          this.avatar.play(next, 0.3);
+          this.avatar.play(next, back ? 0.9 : 0.3);
           if (pull) { this.moveSeat(s, false, 0.75); this.settleTo(s.x + Math.sin(f) * 0.18, s.z + Math.cos(f) * 0.18, f, 0.75); }
           this.after(pull ? 0.6 : 0.2, () => { if (this.activity === g.act) { this.armMode = g.act === 'type' ? 'type' : g.act === 'eat' ? 'eat' : 'none'; this.bites = 0; this.biteT = -1.5; } });
         });
@@ -894,7 +909,7 @@ export class World3D {
       case 'drive': {
         // open the driver's door, sit in sideways, then the door shuts and the engine starts
         this.settleTo(r.position.x, r.position.z, 0, 0.3);
-        this.avatar.play('Interact', 0.2, true);
+        this.avatar.play('Reach', 0.2, true);
         this.after(0.8, () => {
           if (this.activity !== 'drive') return;
           this.avatar.play('Sitting_Enter', 0.3, true);
@@ -922,7 +937,7 @@ export class World3D {
       }
       case 'wardrobe': case 'fridge': {
         this.settleTo(r.position.x, r.position.z, face, 0.35);
-        this.avatar.play('Interact', 0.3, true);
+        this.avatar.play('Reach', 0.3, true);
         this.after(1.6, () => {
           if (this.activity !== g.act) return;
           this.avatar.play('Idle_Calm', 0.4);
@@ -966,10 +981,9 @@ export class World3D {
     } else if (kind === 'cig') {
       const g = new THREE.Group();
       const c = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.085, 8), new THREE.MeshStandardMaterial({ color: '#f8f9fa', roughness: 0.8 }));
-      c.rotation.z = Math.PI / 2;
       g.add(c);
       const tip = new THREE.Mesh(new THREE.SphereGeometry(0.0055, 8, 6), new THREE.MeshStandardMaterial({ color: '#ff6b2b', emissive: '#ff4d00', emissiveIntensity: 2 }));
-      tip.position.x = 0.044;
+      tip.position.y = -0.044;
       tip.name = 'ember';
       g.add(tip);
       o = g;
@@ -987,16 +1001,15 @@ export class World3D {
     }
     // sit it in the closed hand (measured from the hand itself), fingers wrapped around
     const hold = this.avatar.holdPose();
-    if (kind === 'cig') o.position.set(0, 0.09, 0.04);
-    else { o.position.copy(hold.pos); o.quaternion.copy(hold.quat); }
-    hand.add(o);
+    if (kind === 'cig') { const c = this.avatar.cigPose(); o.position.copy(c.pos); o.quaternion.copy(c.quat); c.bone.add(o); }
+    else { o.position.copy(hold.pos); o.quaternion.copy(hold.quat); hand.add(o); }
     o.traverse((m) => { m.castShadow = true; });
     litAll(o);
     this.prop = o;
     o.userData.kind = kind;
-    this.avatar.held = kind === 'cig' ? null : o;
-    this.avatar.heldTop.set(0, kind === 'can' ? 0.062 : 0.05, 0);
-    this.avatar.grip = kind === 'cig' ? 0.45 : 1;
+    this.avatar.held = o;
+    this.avatar.heldTop.set(0, kind === 'can' ? 0.062 : kind === 'cig' ? 0.040 : 0.05, 0);
+    this.avatar.grip = kind === 'cig' ? 0.12 : 1;
   }
 
   // ---------- places ----------
@@ -1053,7 +1066,6 @@ export class World3D {
     this.goal = null;
     const r = this.avatar.root;
     r.visible = present;
-    this.shadowBlob.visible = present;
     if (id === 'home') { r.position.set(4.3, 0, 3.4); r.rotation.y = 0; this.activity = 'idle'; this.avatar.play('Idle_Calm', 0); }
     else if (id === 'work') this.startShiftWork(true);
     else if (id === 'garden') { r.position.set(7.5, 0, 3.1); r.rotation.y = 0; this.activity = 'idle'; this.avatar.play('Idle_Calm', 0); } // in the seating corner, so the phone's narrow view opens on it
@@ -1069,7 +1081,7 @@ export class World3D {
     r.position.set(sp.x, 0, sp.z);
     r.rotation.y = (sp.face * Math.PI) / 180;
     this.activity = bench ? 'work' : 'kneel';
-    this.avatar.play(bench ? 'Idle_Talking_Loop' : 'Fixing_Kneeling', 0.4);
+    this.avatar.play(bench ? 'Stand_Work' : 'Fixing_Kneeling', 0.4);
     this.nextSwap = this.t + (bench ? 14 : 8);
   }
   private startBar() {
@@ -1078,7 +1090,7 @@ export class World3D {
     r.position.set(sp.x, 0, sp.z);
     r.rotation.y = 0;
     this.activity = 'shake';
-    this.avatar.play('Idle_Talking_Loop', 0.3);
+    this.avatar.play('Shake', 0.3);
     this.setProp('shaker');
     this.nextSwap = this.t + 6;
   }
@@ -1158,9 +1170,20 @@ export class World3D {
     if (this.present && this.t > this.nextSwap) {
       if (this.placeId === 'work' && (this.activity === 'work' || this.activity === 'kneel')) this.startShiftWork(this.activity !== 'work');
       else if (this.placeId === 'bar' && this.activity === 'shake') {
-        this.avatar.play('Interact', 0.3, true);
-        this.after(1.4, () => { if (this.activity === 'shake') this.avatar.play('Idle_Talking_Loop', 0.4); });
+        this.avatar.play('Reach', 0.3, true);
+        this.after(1.4, () => { if (this.activity === 'shake') this.avatar.play('Shake', 0.4); });
         this.nextSwap = this.t + 5 + Math.random() * 4;
+      }
+    }
+    if (this.activity === 'smoke' && this.prop) {
+      // up to the lips, a slow draw, down again, and then the breath goes out
+      this.drinkT += dt;
+      const cyc = 8.5, t = this.drinkT < 0 ? 0 : this.drinkT % cyc, S = THREE.MathUtils.smootherstep;
+      this.avatar.reach = S(t, 0, 1.1) * (1 - S(t, 2.5, 3.6)); this.avatar.sip = 0.35;
+      if (t > 3.3 && t < 4.3 && Math.random() < dt * 16) {
+        const m = new THREE.Sprite(this.puffMat.clone()), p = this.avatar.lips(new THREE.Vector3()), f = this.avatar.headForward();
+        m.position.copy(p).addScaledVector(f, 0.02); m.scale.setScalar(0.03); this.scene.add(m);
+        this.puffs.push({ m, born: this.t, life: 2.3, v: new THREE.Vector3(f.x * 0.22 + (Math.random() - 0.5) * 0.04, 0.05 + Math.random() * 0.05, f.z * 0.22 + (Math.random() - 0.5) * 0.04) });
       }
     }
     if (this.activity === 'smoke' && this.prop && Math.random() < dt * 3) {
@@ -1180,14 +1203,21 @@ export class World3D {
     {
       const av = this.avatar, clip = av.current?.getClip().name;
       const glide = this.settle && Math.hypot(this.settle.tx - this.settle.fx, this.settle.tz - this.settle.fz) > 0.05;
-      av.footOn = r.visible && !av.lying && !this.bedMove && r.position.y === 0 && !glide && (this.activity === 'walk' || clip === 'Idle_Calm') ? 1 : 0;
-      av.footHold = clip === 'Idle_Calm';
+      av.footOn = r.visible && !av.lying && !this.bedMove && r.position.y === 0 && !glide && (this.activity === 'walk' || STANDS.has(clip!)) ? 1 : 0;
+      av.footHold = STANDS.has(clip!);
     }
     this.avatar.gazeAt = this.gazeTarget();
+    // his face goes with what he does: talking, chewing between bites, a smile when he enjoys himself
+    this.talkT = Math.max(0, this.talkT - dt);
+    const ease = 1 - Math.exp(-dt * 7), A = this.avatar, act = this.activity;
+    A.talk += ((this.talkT > 0 ? 1 : 0) - A.talk) * ease;
+    A.chew += ((act === 'eat' && this.bites > 0 && A.reach < 0.25 ? 1 : 0) - A.chew) * ease;
+    A.smile += ((this.talkT > 0 ? 0.55 : act === 'dance' ? 0.75 : act === 'tv' || act === 'sit' ? 0.32 : act === 'type' || act === 'work' || act === 'kneel' ? 0.10 : 0.34) - A.smile) * ease * 0.4;
     this.avatar.eyesShut = this.activity === 'sleep' && this.avatar.lying;
+    // outdoors a light breeze comes and goes, in his hair and his shirt as in the leaves
+    if (this.placeId === 'garden') { const t = this.t, k = 0.45 + 0.35 * Math.sin(t * 0.31) * Math.sin(t * 0.17 + 1) + 0.2 * Math.sin(t * 1.9 + Math.sin(t * 0.7)); this.avatar.wind = this.breeze.set(0.9 * k, 0.12 * Math.sin(t * 2.3) * k, 0.35 * k * Math.sin(t * 0.43)); } else this.avatar.wind = null;
     this.avatar.update(dt);
-    this.shadowBlob.position.set(r.position.x, 0.012, r.position.z);
-    this.shadowBlob.visible = r.visible && this.activity !== 'sleep';
+    this.stepTouch(dt);
 
     // car: engine, shake, smoke, lights
     this.engine.tick(dt);
@@ -1313,6 +1343,32 @@ export class World3D {
     if (Math.floor(this.t) !== Math.floor(this.t - dt) && Math.floor(this.t) % 30 === 0) this.applyTime();
   }
 
+  // ---- what his body does to the things around him: it shades them, the cushions sink, the leaves he passes stir ----
+  private sink = { k: 0, v: 0, at: new THREE.Vector3(), f: 0 };
+  private stir = { x: 0, z: 0, vx: 0, vz: 0, px: 0, pz: 0 };
+  private stepTouch(dt: number) {
+    const L = LIGHT, a = this.avatar, r = a.root, B = L.uBody.value, on = r.visible, v = this.tmpV;
+    const at = (n: string) => { const b = a.bones.get(n); return b ? v.setFromMatrixPosition(b.matrixWorld) : v.set(0, -9, 0); };
+    const put = (i: number, n: string, R: number, dy = 0) => { const p = at(n); B[i].set(p.x, p.y + dy, p.z, on ? R : 0); };
+    put(0, 'ball_l', 0.075, 0.035); put(1, 'ball_r', 0.075, 0.035); put(2, 'pelvis', 0.150); put(3, 'spine_03', 0.155); put(4, 'hand_l', 0.050); put(5, 'hand_r', 0.050); put(6, 'calf_l', 0.065); put(7, 'calf_r', 0.065);
+    const P = at('pelvis'), low = P.y < 0.75;
+    L.uMan.value.set(P.x, low ? P.y : 0.7, P.z, on ? 1.9 : 0);
+    // a sofa's cushions: under his hips, under each thigh, and behind his back; they give with a soft spring
+    const S = this.sink, soft = on && this.seatSpot !== null && (this.seatSpot === this.house.spots.couch || this.seatSpot === this.places.garden?.spots.lounge) && this.seated();
+    const want = soft ? THREE.MathUtils.clamp((0.66 - P.y) / 0.11, 0, 1) : 0, n = Math.max(1, Math.ceil(dt / 0.02)), h = dt / n;
+    for (let i = 0; i < n; i++) { S.v += ((want - S.k) * 90 - S.v * 11) * h; S.k += S.v * h; }
+    if (soft) { S.at.copy(P); S.f = r.rotation.y; }
+    const k = Math.max(0, S.k), fx = Math.sin(S.f), fz = Math.cos(S.f), Q = L.uPress.value, D = L.uPressD.value, top = this.seatSpot?.y ?? 0.49;
+    Q[0].set(S.at.x, top, S.at.z, 0.19); D[0].set(0, -0.046 * k, 0);
+    for (const [i, s] of [[1, 1], [2, -1]] as const) { Q[i].set(S.at.x + fx * 0.20 + fz * 0.11 * s, top, S.at.z + fz * 0.20 - fx * 0.11 * s, 0.12); D[i].set(0, -0.024 * k, 0); }
+    Q[3].set(S.at.x - fx * 0.13, 0.78, S.at.z - fz * 0.13, 0.22); D[3].set(-fx * 0.045 * k, 0, -fz * 0.045 * k);
+    // the air he moves: leaves beside him swing along, then back
+    const T = this.stir, jump = Math.hypot(r.position.x - T.px, r.position.z - T.pz) > 0.4, mx = dt > 0 && !jump && on ? (r.position.x - T.px) / dt : 0, mz = dt > 0 && !jump && on ? (r.position.z - T.pz) / dt : 0;
+    T.px = r.position.x; T.pz = r.position.z;
+    for (let i = 0; i < n; i++) { T.vx += ((mx * 0.055 - T.x) * 55 - T.vx * 4.5) * h; T.vz += ((mz * 0.055 - T.z) * 55 - T.vz * 4.5) * h; T.x += T.vx * h; T.z += T.vz * h; }
+    L.uStir.value.set(r.position.x, r.position.z, T.x, T.z);
+  }
+  private tmpV = new THREE.Vector3();
   // chairs rolling, getting in and out of bed, the quilt, hands resting while lying
   private stepFurniture(dt: number) {
     const r = this.avatar.root, a = this.avatar;
@@ -1474,7 +1530,23 @@ export class World3D {
   private gz = { tv: new THREE.Vector3(5.4, 1.5, 0.1), mon: new THREE.Vector3(7.9, 1.05, 0.3), pt: new THREE.Vector3() };
   private gazeTarget(): THREE.Vector3 | null {
     const G = this.gz, act = this.activity;
-    if (!this.avatar.root.visible || this.placeId !== 'home' || this.bedMove || this.avatar.lying) return null;
+    if (!this.avatar.root.visible || this.bedMove || this.avatar.lying) return null;
+    const r = this.avatar.root.position;
+    // on his way he looks where he is going: round the corner before his body turns
+    if (this.turn) return G.pt.set(r.x + Math.sin(this.turn.y1) * 2, 1.45, r.z + Math.cos(this.turn.y1) * 2);
+    if (act === 'walk' && this.path.length) {
+      let left = 1.5, x = r.x, z = r.z;
+      for (const q of this.path) { const l = Math.hypot(q.x - x, q.y - z), k = Math.min(1, left / Math.max(1e-4, l)); x += (q.x - x) * k; z += (q.y - z) * k; left -= l; if (left <= 0) break; }
+      const d = Math.hypot(x - r.x, z - r.z);
+      return d > 0.5 ? G.pt.set(r.x + ((x - r.x) / d) * 2, 1.42, r.z + ((z - r.z) / d) * 2) : null;
+    }
+    if (this.talkT > 0) { const c = this.camera.position; if (Math.cos(Math.atan2(c.x - r.x, c.z - r.z) - this.avatar.root.rotation.y) > 0.1) return G.pt.copy(c); }
+    // standing or sitting about, he looks up at you now and then
+    if ((act === 'idle' || act === 'sit') && Math.sin(this.t * 0.37) + Math.sin(this.t * 0.23 + 2) > 1.05) {
+      const c = this.camera.position, d = Math.atan2(c.x - r.x, c.z - r.z) - this.avatar.root.rotation.y;
+      if (Math.cos(d) > 0.45 && c.y - 1.6 < 0.55 * Math.hypot(c.x - r.x, c.z - r.z)) return G.pt.copy(c);
+    }
+    if (this.placeId !== 'home') return null;
     if (act === 'tv') return G.tv;
     if (act === 'type' && this.armMode === 'type') return G.mon;
     if (act === 'cook' && this.armMode === 'cook') return this.house.stove.pan.getWorldPosition(G.pt);
@@ -1484,6 +1556,10 @@ export class World3D {
   private armMode: 'none' | 'type' | 'eat' | 'cook' = 'none';
   private want = new THREE.Vector3();
   private wasAsleep = false;
+  private breeze = new THREE.Vector3();
+  private talkT = 0;
+  /** he says something: his mouth moves for this long, and he looks at you */
+  speak(seconds: number) { this.talkT = Math.max(this.talkT, seconds); }
   private night = 0;
   private roof: THREE.Object3D | null = null;
   private roofMats: THREE.Material[] = [];

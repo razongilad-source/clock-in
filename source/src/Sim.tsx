@@ -22,7 +22,7 @@ const WEB = Platform.OS === 'web';
 /* ------------------------------------------------------------------ the 3D library, loaded on demand */
 
 declare global { interface Window { ClockWorld?: WorldLib } }
-const BUILD = '3d20';
+const BUILD = '3d21';
 // iPhones start in the light mode (no post-processing, no generated environment light); computers start at full quality
 const IOS = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const STEPS: ('full' | 'low' | 'lite' | 'safe')[] = IOS ? ['lite', 'safe'] : ['full', 'low', 'safe'];
@@ -48,14 +48,14 @@ function worldLib(): Promise<WorldLib> {
   return libP;
 }
 
-const PKEY = 'sim.portrait.v3';
+const PKEY = 'sim.portrait.v4';
 const readPortrait = () => { try { return localStorage.getItem(PKEY); } catch { return null; } };
 const savePortrait = (u: string) => { try { localStorage.setItem(PKEY, u); } catch { /* storage full or blocked */ } };
 // renders the Me card's picture on a short-lived canvas (only when no world is on screen, to spare the phone's memory)
 async function makePortrait(look: Look): Promise<string | null> {
   try {
     const lib = await worldLib();
-    const people = (await lib.preload(ASSETS.home, ASSETS.people))[0];
+    const people = (await lib.preload(ASSETS.home, ASSETS.people, look))[0];
     const mark = (m: string) => { try { localStorage.setItem('world.stage', m); } catch { /* ignore */ } };
     mark('portrait');
     const st = new lib.AvatarStage(document.createElement('canvas'), people, look);
@@ -148,7 +148,7 @@ function Creator({ initial, name, startCat, onSave, onClose }: { initial: Look |
     if (!WEB) return;
     let dead = false;
     worldLib().then(async lib => {
-      const [people] = await lib.preload(ASSETS.home, ASSETS.people);
+      const [people] = await lib.preload(ASSETS.home, ASSETS.people, look);
       if (dead || !canvas.current) return;
       const st = new lib.AvatarStage(canvas.current, people, look);
       st.resize(pw, previewH);
@@ -373,7 +373,7 @@ function World({ s, look, onClose, onEdit }: { s: SimStore; look: Look; onClose:
   }
   useEffect(() => { enter(scene); setMenu(false); }, [scene]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const say = (text: string, secs = 3.2) => { fx.current.speech = { text, until: nowT() + secs }; };
+  const say = (text: string, secs = 3.2) => { fx.current.speech = { text, until: nowT() + secs }; world.current?.speak(Math.min(secs, 0.5 + text.length * 0.055)); };
   // the brain: a Claude page that thinks with you. A thought bubble shows when the weekly ideas are likely waiting.
   const [idea, setIdea] = useState(() => (WEB ? ideaWaiting(Date.now()) : false));
   const brainRef = useRef(idea); brainRef.current = idea;
